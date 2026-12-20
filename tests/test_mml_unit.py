@@ -480,6 +480,57 @@ class HandWrittenSpecialCases(unittest.TestCase):
         self.assertNotEqual(result, '$$')
 
 
+class HandWrittenPublisherSymbols(unittest.TestCase):
+    """Operators, letters and an accent found in publishers' MathML: each keeps its symbol."""
+
+    def test_operator_or_relation_keeps_its_symbol(self):
+        for symbol, expected in [
+            ('∗', 'a*b'),
+            ('\u204e', 'a*b'),
+            ('⋅', r'a\cdot{}b'),
+            ('⋄', r'a\diamond{}b'),
+            ('△', r'a\triangle{}b'),
+            ('⩽', r'a\leqslant{}b'),
+            ('⩾', r'a\geqslant{}b'),
+            ('≢', r'a\not\equiv{}b'),
+            ('≁', r'a\nsim{}b'),
+            ('≜', r'a\triangleq{}b'),
+            ('∣', r'a\mid{}b'),
+            ('∖', r'a\setminus{}b'),
+            ('↗', r'a\nearrow{}b'),
+            ('↘', r'a\searrow{}b'),
+            ('⇀', r'a\rightharpoonup{}b'),
+            ('↛', r'a\nrightarrow{}b'),
+        ]:
+            with self.subTest(symbol=symbol):
+                self.assertEqual(tex(f'<mi>a</mi><mo>{symbol}</mo><mi>b</mi>'), expected)
+
+    def test_quantifier_and_set_minus_in_an_identifier(self):
+        self.assertEqual(tex('<mi mathvariant="normal">∀</mi><mi>v</mi>'), r'\forall{}v')
+        self.assertEqual(tex('<mi>C</mi><mi mathvariant="normal">∖</mi><mi>D</mi>'), r'C\setminus{}D')
+
+    def test_union_and_intersection_take_their_limits(self):
+        self.assertEqual(tex('<munder><mo>⋃</mo><mi>x</mi></munder>'), r'\bigcup_x')
+        self.assertEqual(tex('<munder><mo>⋂</mo><mi>x</mi></munder>'), r'\bigcap_x')
+
+    def test_letter_keeps_its_symbol(self):
+        for letter, expected in [('ϖ', r'\varpi'), ('ϒ', r'\Upsilon'), ('ħ', r'\hbar'), ('Ī', r'\bar{I}')]:
+            with self.subTest(letter=letter):
+                self.assertEqual(tex(f'<mi>{letter}</mi>'), expected)
+
+    def test_superscript_asterisk_operator(self):
+        self.assertEqual(tex('<msup><mi>Π</mi><mo>∗</mo></msup>'), r'\Pi^{*}')
+
+    def test_left_right_arrow_above(self):
+        self.assertEqual(
+            tex('<mover accent="true"><mi mathvariant="bold">K</mi><mo>\u20e1</mo></mover>'),
+            r'\overleftrightarrow{\mathbf{K}}',
+        )
+
+    def test_dot_operator_over_a_base_is_still_the_dot_accent(self):
+        self.assertEqual(tex('<mover accent="true"><mi>x</mi><mo>⋅</mo></mover>'), r'\dot{x}')
+
+
 class HandWrittenMathvariant(unittest.TestCase):
     """mathvariant attribute on mi / mn."""
 

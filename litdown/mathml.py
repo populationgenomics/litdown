@@ -38,6 +38,25 @@ _MO = {
     '≈': r'\approx',
     '≡': r'\equiv',
     '∼': r'\sim',
+    '∗': '*',  # ASTERISK OPERATOR: the math-mode asterisk
+    '\u204e': '*',  # LOW ASTERISK
+    '⋅': r'\cdot',  # DOT OPERATOR
+    '⋄': r'\diamond',
+    '△': r'\triangle',
+    '⩽': r'\leqslant',
+    '⩾': r'\geqslant',
+    '≢': r'\not\equiv',
+    '≁': r'\nsim',
+    '≜': r'\triangleq',
+    '∣': r'\mid',
+    '∖': r'\setminus',
+    '∀': r'\forall',
+    '⋃': r'\bigcup',
+    '⋂': r'\bigcap',
+    '↗': r'\nearrow',
+    '↘': r'\searrow',
+    '⇀': r'\rightharpoonup',
+    '↛': r'\nrightarrow',
     '≃': r'\simeq',
     '∝': r'\propto',
     # Set / logic
@@ -158,6 +177,10 @@ _LETTERS = {
     'χ': r'\chi',
     'ψ': r'\psi',
     'ω': r'\omega',
+    'ϖ': r'\varpi',  # GREEK PI SYMBOL
+    'ϒ': r'\Upsilon',  # GREEK UPSILON WITH HOOK SYMBOL
+    'ħ': r'\hbar',
+    'Ī': r'\bar{I}',
     'Γ': r'\Gamma',
     'Δ': r'\Delta',
     'Θ': r'\Theta',
@@ -353,6 +376,7 @@ _ACCENTS = {
     '‾': r'\overline',
     '¯': r'\overline',
     '→': r'\vec',
+    '\u20e1': r'\overleftrightarrow',  # COMBINING LEFT RIGHT ARROW ABOVE
     '˙': r'\dot',
     '⋅': r'\dot',
     '¨': r'\ddot',
