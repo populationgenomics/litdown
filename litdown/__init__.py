@@ -24,7 +24,7 @@ from typing import IO
 
 import defusedxml.ElementTree
 
-from litdown import common, elsevier, jats
+from litdown import common, elsevier, jats, mathml
 
 # Re-exported as the package's public API (see __all__): callers use
 # `from litdown import mml_to_tex, render_mathml`.
@@ -63,41 +63,36 @@ def convert(source: str | pathlib.Path | bytes | IO[bytes]) -> str:
     "wrong bytes" bugs in the caller, the exact failure mode the Elsevier
     dialect was added to fix.
     """
-    root = _parse_root(source)
-    if root is None:
-        return ''
-
-    name = common.get_tag(root)
-    if name == 'article':
-        return jats.render(root)
-    if name == 'book-part-wrapper':
-        return jats.render_book_part_wrapper(root)
-    if name == 'full-text-retrieval-response':
-        return elsevier.render(root)
-    raise ValueError(f'unrecognized root element: {root.tag}')
+    return _render(source)[0]
 
 
 def formula_statuses(source: str | pathlib.Path | bytes | IO[bytes]) -> list[FormulaStatus]:
-    """List each formula :func:`convert` writes as LaTeX for ``source``, with its status.
+    """List each formula the Markdown of :func:`convert` writes as LaTeX, in the order it writes them, with its status.
 
-    ``source`` is what :func:`convert` takes. A formula is failed when its
-    LaTeX holds a character with no LaTeX mapping, kept as printed, which may
-    not compile; every other formula is ok. Formulas come in XML document
-    order, each with its index in the list, its id attribute where the XML
-    has one, and the LaTeX written. No model, no LaTeX run: the result
-    depends only on ``source``.
+    ``source`` is what :func:`convert` takes; the formulas come from the same
+    rendering. A formula is failed when its LaTeX holds a character the
+    converter has no LaTeX mapping for, kept as printed, so it cannot say the
+    formula compiles; every other formula is ok. Each has its index in the
+    list, its id attribute where the XML has one, and the LaTeX written. No
+    model, no LaTeX run: the result depends only on ``source``.
 
     Raises:
         ValueError: On a root :func:`convert` rejects.
     """
+    return _render(source)[1]
+
+
+def _render(source: str | pathlib.Path | bytes | IO[bytes]) -> tuple[str, list[FormulaStatus]]:
     root = _parse_root(source)
     if root is None:
-        raise ValueError('document has no root element')
+        return '', []
     name = common.get_tag(root)
-    if name in ('article', 'book-part-wrapper'):
-        return jats.formula_statuses(root)
+    if name == 'article':
+        return mathml.record_formulas(lambda: jats.render(root))
+    if name == 'book-part-wrapper':
+        return mathml.record_formulas(lambda: jats.render_book_part_wrapper(root))
     if name == 'full-text-retrieval-response':
-        return elsevier.formula_statuses(root)
+        return mathml.record_formulas(lambda: elsevier.render(root))
     raise ValueError(f'unrecognized root element: {root.tag}')
 
 

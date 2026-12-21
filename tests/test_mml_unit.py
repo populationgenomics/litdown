@@ -558,6 +558,36 @@ class HandWrittenFencesPercentAndBoldSymbols(unittest.TestCase):
             r'\left(x\right|',
         )
 
+    def test_mfenced_opening_divides_sign_is_a_vertical_bar_after_left(self):
+        self.assertEqual(tex('<mfenced open="∣" close=")"><mi>x</mi></mfenced>'), r'\left|x\right)')
+
+    def test_mfenced_cjk_angle_brackets_are_delimiters_on_either_side(self):
+        self.assertEqual(tex('<mfenced open="〈" close="〉"><mi>x</mi></mfenced>'), r'\left\langle{}x\right\rangle')
+        self.assertEqual(tex('<mfenced open="〉" close="〈"><mi>x</mi></mfenced>'), r'\left\rangle{}x\right\langle')
+
+    def test_mfenced_parallel_sign_is_a_norm_bar(self):
+        self.assertEqual(tex('<mfenced open="∥" close="∥"><mi>x</mi></mfenced>'), r'\left\|x\right\|')
+
+    def test_mfenced_with_an_unmapped_fence_is_unsized_and_writes_the_fence_as_printed(self):
+        self.assertEqual(tex('<mfenced open="«" close=")"><mi>x</mi></mfenced>'), r'\text{«}x)')
+
+    def test_mfenced_with_an_empty_side_writes_the_other_fence_unsized(self):
+        self.assertEqual(tex('<mfenced open="{" close=""><mi>x</mi></mfenced>'), r'\{x')
+
+    def test_mfenced_unmapped_separator_is_written_as_printed(self):
+        self.assertEqual(tex('<mfenced separators="；"><mi>a</mi><mi>b</mi></mfenced>'), r'\left(a\text{；} b\right)')
+
+    def test_percent_sign_in_a_bold_identifier_is_escaped_once_inside_the_font(self):
+        self.assertEqual(tex('<mi mathvariant="bold">a%</mi>'), r'\mathbf{a\%}')
+
+    def test_bold_symbol_identifier_is_bold_symbol(self):
+        self.assertEqual(tex('<mi mathvariant="bold">∇</mi>'), r'\boldsymbol{\nabla}')
+        self.assertEqual(tex('<mi mathvariant="bold">∂</mi>'), r'\boldsymbol{\partial}')
+
+    def test_bold_percent_sign_is_bold_symbol_in_a_number_as_in_an_identifier(self):
+        self.assertEqual(tex('<mn mathvariant="bold">%</mn>'), r'\boldsymbol{\%}')
+        self.assertEqual(tex('<mi mathvariant="bold">%</mi>'), r'\boldsymbol{\%}')
+
     def test_percent_sign_in_an_identifier_is_escaped(self):
         self.assertEqual(tex('<mn>2.5</mn><mi>%</mi><mi>a</mi>'), r'2.5\%a')
 
@@ -606,6 +636,59 @@ class HandWrittenKeptAsPrinted(unittest.TestCase):
     def test_check_fails_on_a_dropped_token(self):
         math = parse('<mover accent="true"><mi>p</mi><mo>®</mo></mover>')
         self.assertEqual(unaccounted_tokens(math, r'\overset{\text{}}{p}'), [TokenChar('®', 'math/mover[1]/mo[2]')])
+
+    def test_kept_as_printed_names_an_mfenced_fence_and_separator_by_attribute(self):
+        math = parse('<mfenced open="«" separators="；"><mi>a</mi><mi>b</mi></mfenced>')
+        self.assertEqual(
+            kept_as_printed(math),
+            [TokenChar('«', 'math/mfenced[1]@open'), TokenChar('；', 'math/mfenced[1]@separators')],
+        )
+
+    def test_kept_as_printed_names_the_quotes_of_an_ms(self):
+        math = parse('<ms lquote="«" rquote="»">a</ms>')
+        self.assertEqual(
+            kept_as_printed(math), [TokenChar('«', 'math/ms[1]@lquote'), TokenChar('»', 'math/ms[1]@rquote')]
+        )
+
+    def test_check_fails_on_a_dropped_fence(self):
+        math = parse('<mfenced open="〈" close="〉"><mi>x</mi></mfenced>')
+        self.assertEqual(unaccounted_tokens(math, r'x\right\rangle'), [TokenChar('〈', 'math/mfenced[1]@open')])
+
+    def test_check_passes_on_an_extensible_arrow_over_or_under_a_label(self):
+        over = parse('<mover><mo>→</mo><mi>f</mi></mover>')
+        self.assertEqual(mml_to_tex(over).strip(), r'\xrightarrow{f}')
+        self.assertEqual(unaccounted_tokens(over, r'\xrightarrow{f}'), [])
+        under = parse('<munder><mo>→</mo><mi>f</mi></munder>')
+        self.assertEqual(mml_to_tex(under).strip(), r'\xrightarrow[f]{}')
+        self.assertEqual(unaccounted_tokens(under, r'\xrightarrow[f]{}'), [])
+
+    def test_command_before_a_letter_is_separated_from_it(self):
+        fenced = parse('<mfenced open="⌈" close="⌉"><mi>x</mi></mfenced>')
+        self.assertEqual(mml_to_tex(fenced).strip(), r'\left\lceil{}x\right\rceil')
+        self.assertEqual(unaccounted_tokens(fenced, mml_to_tex(fenced)), [])
+        root = parse('<msqrt><mi>α</mi><mi>x</mi></msqrt>')
+        self.assertEqual(mml_to_tex(root).strip(), r'\sqrt{\alpha{}x}')
+        self.assertEqual(unaccounted_tokens(root, mml_to_tex(root)), [])
+
+
+class HandWrittenTextSpecials(unittest.TestCase):
+    r"""Each TeX special in text is escaped inside its \text{}."""
+
+    def test_tex_special_in_mtext_is_escaped_in_the_text(self):
+        for special, escaped in [
+            ('#', r'\#'),
+            ('$', r'\$'),
+            ('%', r'\%'),
+            ('&amp;', r'\&'),
+            ('_', r'\_'),
+            ('{', r'\{'),
+            ('}', r'\}'),
+            ('~', r'\textasciitilde{}'),
+            ('^', r'\^{}'),
+            ('\\', r'\textbackslash{}'),
+        ]:
+            with self.subTest(special=special):
+                self.assertEqual(tex(f'<mtext>a{special}b</mtext>'), r'\text{a' + escaped + 'b}')
 
 
 class HandWrittenSymbolsOnceKeptAsPrinted(unittest.TestCase):
@@ -680,6 +763,24 @@ class HandWrittenSymbolsOnceKeptAsPrinted(unittest.TestCase):
         math = parse('<mo>\u3008</mo><mi>I</mi><mo>\u3009</mo>')
         self.assertEqual(mml_to_tex(math).strip(), r'\langle{}I\rangle')
         self.assertEqual(unaccounted_tokens(math, r'\langle{}I\rangle'), [])
+
+    def test_micro_sign_angstrom_letter_and_omicron_as_identifiers(self):
+        for letter, expected in [('µ', r'\mu'), ('Å', r'\text{\AA}'), ('ο', 'o')]:
+            with self.subTest(letter=letter):
+                math = parse(f'<mi>{letter}</mi>')
+                self.assertEqual(mml_to_tex(math).strip(), expected)
+                self.assertEqual(kept_as_printed(math), [])
+
+    def test_micro_sign_angstrom_letter_and_omicron_in_text(self):
+        for letter, expected in [
+            ('µ', r'\text{5 }\mu\text{m}'),
+            ('Å', r'\text{5 }\text{\AA}\text{m}'),
+            ('ο', r'\text{5 }o\text{m}'),
+        ]:
+            with self.subTest(letter=letter):
+                math = parse(f'<mtext>5 {letter}m</mtext>')
+                self.assertEqual(mml_to_tex(math).strip(), expected)
+                self.assertEqual(kept_as_printed(math), [])
 
     def test_vertical_curly_bracket_under_a_base(self):
         math = parse('<munder accentunder="true"><mfrac><mi>a</mi><mi>b</mi></mfrac><mo>\ufe38</mo></munder>')
@@ -779,6 +880,27 @@ class RegressionW3C(unittest.TestCase):
 for _test_id, _expected in _load_regression_cases():
     _method = _build_regression_test(_test_id, _expected)
     setattr(RegressionW3C, _method.__name__, _method)
+
+
+class FixtureMathInvariants(unittest.TestCase):
+    """Every <math> of the fixtures: its LaTeX accounts for each token, and names each character kept as printed."""
+
+    def test_every_fixture_math_is_accounted_for_and_lists_each_non_ascii_character_it_writes(self):
+        tests_dir = Path(__file__).parent
+        paths = sorted(tests_dir.glob('w3c_mml/**/*.mml')) + sorted(tests_dir.glob('fixtures/**/*.xml'))
+        maths = [
+            (path, elem)
+            for path in paths
+            for elem in defused_fromstring(path.read_bytes()).iter()
+            if elem.tag in ('math', f'{{{MML_NS}}}math')
+        ]
+        self.assertTrue(maths)
+        for i, (path, math) in enumerate(maths):
+            with self.subTest(fixture=path.relative_to(tests_dir).as_posix(), math=i):
+                latex = mml_to_tex(math)
+                self.assertEqual(unaccounted_tokens(math, latex), [])
+                listed = {tc.char for tc in kept_as_printed(math)}
+                self.assertEqual({ch for ch in latex if not ch.isascii()} - listed, set())
 
 
 # ---------------------------------------------------------------------------
