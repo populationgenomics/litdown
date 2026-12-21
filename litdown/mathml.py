@@ -417,6 +417,13 @@ _FENCES_CLOSE = {
     '': '',
 }
 
+# Further mfenced-only closing fences (kept out of _FENCES_CLOSE so a bare mo is unaffected).
+_MFENCED_CLOSE = {
+    **_FENCES_CLOSE,
+    '\u232a': r'\right\rangle',  # RIGHT-POINTING ANGLE BRACKET
+    '\u2223': r'\right|',  # DIVIDES, used as a vertical bar
+}
+
 # mfenced + single mtable → named amsmath matrix environment.
 # Keys are (open_char, close_char) pairs.
 _MATRIX_ENV = {
@@ -450,6 +457,9 @@ _MATHVARIANT = {
     'sans-serif-bold-italic': r'\mathbf',
     'monospace': r'\mathtt',
 }
+
+_BOLD_SYMBOL_COMMANDS = (r'\mathbf', r'\boldsymbol')
+_FONT_COMMAND_PREFIXES = (r'\math', r'\bold', r'\text')
 
 
 # ---------------------------------------------------------------------------
@@ -697,9 +707,12 @@ def mml_to_tex(elem: ET.Element) -> str:  # noqa: C901, PLR0911, PLR0912, PLR091
         # delegate to child converters instead of returning empty string.
         if not val and kids:
             return _join(mml_to_tex(c) for c in kids)
-        tex = _LETTERS.get(val, val)
+        tex = _LETTERS.get(val, val).replace('%', r'\%')
         variant = elem.get('mathvariant', '')
         cmd = _MATHVARIANT.get(variant) if variant else None
+        if cmd in _BOLD_SYMBOL_COMMANDS and tex.startswith('\\') and not tex.startswith(_FONT_COMMAND_PREFIXES):
+            # \mathbf leaves a Greek letter or symbol command unchanged; \boldsymbol bolds it.
+            return r'\boldsymbol{' + tex + '}'
         # Only wrap plain text/letters — don't try to font-switch a \command.
         if cmd and tex and not tex.startswith('\\'):
             # Content with LaTeX special chars or non-ASCII → text mode.
@@ -720,7 +733,7 @@ def mml_to_tex(elem: ET.Element) -> str:  # noqa: C901, PLR0911, PLR0912, PLR091
         if not val and kids:
             return _join(mml_to_tex(c) for c in kids)
         # mn can contain Greek letters or special chars in some test suites
-        tex = _LETTERS.get(val, val)
+        tex = _LETTERS.get(val, val).replace('%', r'\%')
         variant = elem.get('mathvariant', '')
         cmd = _MATHVARIANT.get(variant) if variant else None
         if cmd and tex and not tex.startswith('\\'):
@@ -1035,7 +1048,7 @@ def mml_to_tex(elem: ET.Element) -> str:  # noqa: C901, PLR0911, PLR0912, PLR091
                     return inner
 
         left = _FENCES_OPEN.get(open_ch, r'\left' + (open_ch or '.'))
-        right = _FENCES_CLOSE.get(close_ch, r'\right' + (close_ch or '.'))
+        right = _MFENCED_CLOSE.get(close_ch, r'\right' + (close_ch or '.'))
 
         # \left and \right must be paired.  If one side has no delimiter (empty
         # string from the map), don't generate a bare \right/\left on the other.

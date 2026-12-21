@@ -531,6 +531,37 @@ class HandWrittenPublisherSymbols(unittest.TestCase):
         self.assertEqual(tex('<mover accent="true"><mi>x</mi><mo>⋅</mo></mover>'), r'\dot{x}')
 
 
+class HandWrittenFencesPercentAndBoldSymbols(unittest.TestCase):
+    """A closing fence TeX accepts, an escaped percent sign, and bold Greek letters."""
+
+    def test_mfenced_closing_angle_bracket_is_a_delimiter_after_right(self):
+        self.assertEqual(
+            tex('<mfenced open="|" close="\u232a"><mi>x</mi></mfenced>'),
+            r'\left|x\right\rangle',
+        )
+
+    def test_mfenced_closing_divides_sign_is_a_vertical_bar_after_right(self):
+        self.assertEqual(
+            tex('<mfenced open="(" close="\u2223"><mi>x</mi></mfenced>'),
+            r'\left(x\right|',
+        )
+
+    def test_percent_sign_in_an_identifier_is_escaped(self):
+        self.assertEqual(tex('<mn>2.5</mn><mi>%</mi><mi>a</mi>'), r'2.5\%a')
+
+    def test_percent_sign_in_a_number_is_escaped(self):
+        self.assertEqual(tex('<mn>97.5%</mn>'), r'97.5\%')
+
+    def test_bold_greek_letter_is_bold_symbol(self):
+        self.assertEqual(tex('<mi mathvariant="bold">Λ</mi>'), r'\boldsymbol{\Lambda}')
+
+    def test_bold_italic_greek_letter_is_bold_symbol(self):
+        self.assertEqual(tex('<mi mathvariant="bold-italic">σ</mi>'), r'\boldsymbol{\sigma}')
+
+    def test_italic_greek_letter_is_unchanged(self):
+        self.assertEqual(tex('<mi mathvariant="italic">θ</mi>'), r'\theta')
+
+
 class HandWrittenMathvariant(unittest.TestCase):
     """mathvariant attribute on mi / mn."""
 
