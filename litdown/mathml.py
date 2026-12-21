@@ -731,12 +731,13 @@ def _mapped_char(ch: str) -> str | None:
 
 # The ASCII characters TeX math reads as syntax, as an mi or mn writes them.
 _MATH_SPECIALS = {'#': r'\#', '$': r'\$', '%': r'\%', '&': r'\&', '_': r'\_', '{': r'\{', '}': r'\}'}
-_MATH_SPECIAL_RE = _re.compile(r'(?<!\\)[#$%&_{}]')
+_MATH_SPECIAL_RE = _re.compile(r'\\[\\#$%&_{}]|[#$%&_{}]')
 
 
 def _escape_math(text: str) -> str:
     """ASCII token ``text`` with each character of :data:`_MATH_SPECIALS` escaped that no backslash already escapes."""
-    return _MATH_SPECIAL_RE.sub(lambda m: _MATH_SPECIALS[m.group(0)], text)
+    # a backslash and the character after it are one unit, so an escaped backslash does not shield what follows it
+    return _MATH_SPECIAL_RE.sub(lambda m: m.group(0) if len(m.group(0)) == 2 else _MATH_SPECIALS[m.group(0)], text)
 
 
 def _in_font(cmd: str, text: str) -> str:

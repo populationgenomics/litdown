@@ -749,6 +749,9 @@ class HandWrittenOperatorAndTokenSpecials(unittest.TestCase):
     def test_underscore_an_identifier_already_escapes_is_kept(self):
         self.assertEqual(tex(r'<mi>\_</mi>'), r'\_')
 
+    def test_special_after_an_escaped_backslash_in_an_identifier_is_escaped(self):
+        self.assertEqual(tex(r'<mi>\\_</mi>'), r'\\\_')
+
 
 class HandWrittenSymbolsOnceKeptAsPrinted(unittest.TestCase):
     """Symbols found as printed in stored articles' formulas: each now has its LaTeX, and the check accounts for it."""
