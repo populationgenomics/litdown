@@ -106,7 +106,7 @@
   "Presentation/ScriptsAndLimits/msup/msupBnest1": "x+y^n",
   "Presentation/ScriptsAndLimits/msup/msupBsize2": "x^1+x^a+H^a+H^1",
   "Presentation/ScriptsAndLimits/msup/msup_colors": "X^b,X^b,X^b,X^b,X^b",
-  "Presentation/ScriptsAndLimits/munder/munder1": "\\underline{\\left(}\\frac{a}{b}\\overline{\\right)}",
+  "Presentation/ScriptsAndLimits/munder/munder1": "\\underline{\\left(\\right.}\\frac{a}{b}\\overline{\\left.\\right)}",
   "Presentation/ScriptsAndLimits/munder/munder2": "\\underbrace{x+y+z}\\text{ }\\quad\\text{vs }\\quad\\underbrace{x+y+z}",
   "Presentation/ScriptsAndLimits/munderover/munderover_colors": "\\overset{b}{\\underset{a}{X}},\\overset{b}{\\underset{a}{X}},\\overset{b}{\\underset{a}{X}},\\overset{b}{\\underset{a}{X}},\\overset{b}{\\underset{a}{X}}",
   "Presentation/TablesAndMatrices/mtable/mtableAalign2": "\\begin{array}{cccc}\n\\text{Top} & 3 & \\frac{a+1}{2} & \\overset{\\frac{a+1}{2}}{y} \\\\\n\\text{Bottom} & 3 & \\frac{a+1}{2} & \\overset{\\frac{a+1}{2}}{y} \\\\\n\\text{Center} & 3 & \\frac{a+1}{2} & \\overset{\\frac{a+1}{2}}{y} \\\\\n\\text{Baseline} & 3 & \\frac{a+1}{2} & \\overset{\\frac{a+1}{2}}{y}\n\\end{array}",

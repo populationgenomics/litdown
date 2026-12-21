@@ -161,54 +161,56 @@ def inline_to_md(elem: ET.Element | None) -> str:
 
     for child in elem:
         tag = common.get_tag(child)
-        inner = inline_to_md(child)
-
-        # Shared inline typographic leaves (italic/bold/sup/sub/underline/
-        # monospace/strike). JATS tag names line up 1:1 with the canonical
-        # keys, so no remapping is needed. monospace → backtick code span
-        # doubles as the markdown convention for variable names, paths, etc.
-        wrapped = common.inline_wrap(tag, inner)
-        if wrapped is not None:
-            buf.append(wrapped)
-        elif tag == 'break':
-            buf.append('<br>')
-        elif tag in ('sc', 'overline', 'roman', 'sans-serif', 'ruby'):
-            # These are font-family / typographic hints with no markdown
-            # equivalent worth emitting (sc = small caps, overline = bar
-            # above, etc.). Preserve the text content; drop the styling.
-            buf.append(inner)
-        elif tag == 'xref':
-            ref_type = child.get('ref-type', '')
-            rid = child.get('rid', '')
-            if ref_type == 'bibr':
-                # Surrounding document text already provides [...] brackets;
-                # just make the number a hyperlink.
-                buf.append(f'[{inner}](#{rid})')
-            elif ref_type in ('fig', 'table'):
-                buf.append(f'[{inner}](#{rid})')
-            else:
-                buf.append(inner)
-        elif tag == 'ext-link':
-            href = common.xlink_href(child)
-            link_type = child.get('ext-link-type', '')
-            if href.startswith(('http://', 'https://', 'ftp://')):
-                buf.append(f'[{inner or href}]({href})')
-            elif href and link_type in _EXT_LINK_RESOLVERS:
-                # Accession number — resolve via the per-database URL
-                # template. PMC encodes "pmc:entrez-protein" / "pdb" /
-                # "uniprot" / etc. with the bare accession in xlink:href.
-                resolved = _EXT_LINK_RESOLVERS[link_type].format(href)
-                buf.append(f'[{inner or href}]({resolved})')
-            else:
-                buf.append(inner or href)
-        elif tag == 'inline-formula':
-            buf.append(_render_inline_formula(child) or inner)
+        # A formula or graphic renders from the element itself; its inner Markdown only as a fallback.
+        if tag == 'inline-formula':
+            buf.append(_render_inline_formula(child) or inline_to_md(child))
         elif tag in ('inline-graphic', 'graphic', 'media'):
             buf.append(common.norm_ws(_render_graphic(child, 0).replace('\n', ' ')))
         elif tag in _BARE_MATH_TAGS:
             buf.append(_bare_math_md(child))
         else:
-            buf.append(inner)
+            inner = inline_to_md(child)
+
+            # Shared inline typographic leaves (italic/bold/sup/sub/underline/
+            # monospace/strike). JATS tag names line up 1:1 with the canonical
+            # keys, so no remapping is needed. monospace → backtick code span
+            # doubles as the markdown convention for variable names, paths, etc.
+            wrapped = common.inline_wrap(tag, inner)
+            if wrapped is not None:
+                buf.append(wrapped)
+            elif tag == 'break':
+                buf.append('<br>')
+            elif tag in ('sc', 'overline', 'roman', 'sans-serif', 'ruby'):
+                # These are font-family / typographic hints with no markdown
+                # equivalent worth emitting (sc = small caps, overline = bar
+                # above, etc.). Preserve the text content; drop the styling.
+                buf.append(inner)
+            elif tag == 'xref':
+                ref_type = child.get('ref-type', '')
+                rid = child.get('rid', '')
+                if ref_type == 'bibr':
+                    # Surrounding document text already provides [...] brackets;
+                    # just make the number a hyperlink.
+                    buf.append(f'[{inner}](#{rid})')
+                elif ref_type in ('fig', 'table'):
+                    buf.append(f'[{inner}](#{rid})')
+                else:
+                    buf.append(inner)
+            elif tag == 'ext-link':
+                href = common.xlink_href(child)
+                link_type = child.get('ext-link-type', '')
+                if href.startswith(('http://', 'https://', 'ftp://')):
+                    buf.append(f'[{inner or href}]({href})')
+                elif href and link_type in _EXT_LINK_RESOLVERS:
+                    # Accession number — resolve via the per-database URL
+                    # template. PMC encodes "pmc:entrez-protein" / "pdb" /
+                    # "uniprot" / etc. with the bare accession in xlink:href.
+                    resolved = _EXT_LINK_RESOLVERS[link_type].format(href)
+                    buf.append(f'[{inner or href}]({resolved})')
+                else:
+                    buf.append(inner or href)
+            else:
+                buf.append(inner)
 
         if child.tail:
             buf.append(child.tail)
@@ -1154,9 +1156,9 @@ def _formula_source(formula: ET.Element) -> ET.Element | None:
 
 
 def _formula_md(source: ET.Element, formula_id: str | None, display: bool) -> str:
-    """The Markdown of a formula written from its <tex-math> or MathML <math> ``source``."""
+    """The Markdown of a formula written from its <tex-math> or MathML <math> ``source``; an inline one on one line."""
     if common.get_tag(source) == 'tex-math':
-        tex = _extract_tex(source)
+        tex = _extract_tex(source) if display else common.norm_ws(_extract_tex(source))
         md = f'$${tex}$$' if display else f'${tex}$'
         return mathml.write_formula(md, formula_id, 'tex-math', tex, ())
     return mathml.write_mathml(source, formula_id, display)

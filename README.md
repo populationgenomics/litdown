@@ -85,10 +85,13 @@ kept-as-printed character is a new table entry, and passes when
 `unaccounted_tokens` returns nothing for the converter's new output.
 
 `formula_statuses(source)` takes what `convert` takes and lists each formula the Markdown writes as LaTeX, in the
-order it writes them, from the same rendering: its index in the list, its id attribute where the XML has one, the
-LaTeX written, and whether it was written from MathML, the author's `<tex-math>` or a formula element's bare text. A
-formula whose LaTeX holds a character kept as printed has status `failed`: the converter has no mapping for that
-character, so it cannot say the formula compiles. Every other formula is `ok`. The Markdown carries no marker.
+order it writes them: its index in the list, its id attribute where the XML has one, the LaTeX as written, and
+whether it was written from MathML, the author's `<tex-math>` or a formula element's bare text. A formula whose
+LaTeX holds a character kept as printed has status `failed`: the converter has no mapping for that character, so it
+cannot say the formula compiles. Every other formula is `ok`. It runs `convert`, records each formula as it is
+rendered, and finds the records in the Markdown in order; recording leaves the Markdown unchanged. A formula that a
+later step rewrites, such as a `|` escaped in a table cell or a display formula in a block quote, is not found and
+has no status.
 
 ## What's in the package
 

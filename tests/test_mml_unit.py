@@ -115,13 +115,13 @@ class HandWrittenTokens(unittest.TestCase):
         self.assertEqual(tex('<mo>∑</mo>'), r'\sum')
 
     def test_mo_literal_brace_open(self):
-        self.assertEqual(tex('<mo>{</mo>'), r'\left\{')
+        self.assertEqual(tex('<mo>{</mo>'), r'\left\{\right.')
 
     def test_mo_literal_brace_open_nonstretchy(self):
         self.assertEqual(tex('<mo stretchy="false">{</mo>'), r'\{')
 
     def test_mo_literal_brace_close(self):
-        self.assertEqual(tex('<mo>}</mo>'), r'\right\}')
+        self.assertEqual(tex('<mo>}</mo>'), r'\left.\right\}')
 
     def test_mo_literal_brace_close_nonstretchy(self):
         self.assertEqual(tex('<mo stretchy="false">}</mo>'), r'\}')
@@ -568,11 +568,14 @@ class HandWrittenFencesPercentAndBoldSymbols(unittest.TestCase):
     def test_mfenced_parallel_sign_is_a_norm_bar(self):
         self.assertEqual(tex('<mfenced open="∥" close="∥"><mi>x</mi></mfenced>'), r'\left\|x\right\|')
 
-    def test_mfenced_with_an_unmapped_fence_is_unsized_and_writes_the_fence_as_printed(self):
-        self.assertEqual(tex('<mfenced open="«" close=")"><mi>x</mi></mfenced>'), r'\text{«}x)')
+    def test_mfenced_unmapped_fence_is_written_as_printed_beside_a_null_delimiter(self):
+        self.assertEqual(tex('<mfenced open="«" close=")"><mi>x</mi></mfenced>'), r'\text{«}\left.x\right)')
 
-    def test_mfenced_with_an_empty_side_writes_the_other_fence_unsized(self):
-        self.assertEqual(tex('<mfenced open="{" close=""><mi>x</mi></mfenced>'), r'\{x')
+    def test_mfenced_empty_side_is_a_null_delimiter(self):
+        self.assertEqual(tex('<mfenced open="{" close=""><mi>x</mi></mfenced>'), r'\left\{x\right.')
+
+    def test_mfenced_with_no_tex_delimiter_on_either_side_is_unsized(self):
+        self.assertEqual(tex('<mfenced open="«" close="»"><mi>x</mi></mfenced>'), r'\text{«}x\text{»}')
 
     def test_mfenced_unmapped_separator_is_written_as_printed(self):
         self.assertEqual(tex('<mfenced separators="；"><mi>a</mi><mi>b</mi></mfenced>'), r'\left(a\text{；} b\right)')
@@ -689,6 +692,56 @@ class HandWrittenTextSpecials(unittest.TestCase):
         ]:
             with self.subTest(special=special):
                 self.assertEqual(tex(f'<mtext>a{special}b</mtext>'), r'\text{a' + escaped + 'b}')
+
+
+class HandWrittenUnpairedFences(unittest.TestCase):
+    r"""A sized fence with no partner in its group or cell is paired with a null delimiter."""
+
+    def test_opening_brace_before_a_table_is_closed_by_a_null_delimiter(self):
+        self.assertEqual(
+            tex('<mo>{</mo><mtable><mtr><mtd><mi>a</mi></mtd></mtr><mtr><mtd><mi>b</mi></mtd></mtr></mtable>'),
+            '\\left\\{\\begin{array}{c}\na \\\\\nb\n\\end{array}\\right.',
+        )
+
+    def test_lone_opening_parenthesis_is_closed_at_the_end_of_its_row(self):
+        self.assertEqual(tex('<mo>(</mo><mi>x</mi>'), r'\left(x\right.')
+
+    def test_lone_closing_parenthesis_is_opened_at_the_start_of_its_row(self):
+        self.assertEqual(tex('<mi>x</mi><mo>)</mo><mi>y</mi>'), r'\left.x\right)y')
+
+    def test_fences_paired_across_nested_rows_are_left_as_they_are(self):
+        self.assertEqual(tex('<mrow><mo>(</mo><mi>a</mi></mrow><mo>)</mo>'), r'\left(a\right)')
+
+    def test_fence_in_a_fraction_is_paired_inside_its_braces(self):
+        self.assertEqual(
+            tex('<mfrac><mrow><mo>(</mo><mi>a</mi></mrow><mi>b</mi></mfrac><mo>)</mo>'),
+            r'\left.\frac{\left(a\right.}{b}\right)',
+        )
+
+    def test_fence_opened_in_one_table_cell_and_closed_in_another_is_paired_in_each(self):
+        self.assertEqual(
+            tex('<mtable><mtr><mtd><mo>[</mo><mi>a</mi></mtd><mtd><mi>b</mi><mo>]</mo></mtd></mtr></mtable>'),
+            '\\begin{array}{cc}\n\\left[a \\right.&\\left. b\\right]\n\\end{array}',
+        )
+
+
+class HandWrittenOperatorAndTokenSpecials(unittest.TestCase):
+    """An operator or token that is TeX syntax is written so it means itself."""
+
+    def test_backslash_operator_is_backslash(self):
+        self.assertEqual(tex('<mi>A</mi><mo>\\</mo><mo>\\</mo><mi>B</mi>'), r'A\backslash\backslash{}B')
+
+    def test_tilde_operator_is_sim(self):
+        self.assertEqual(tex('<mi>a</mi><mo>~</mo><mn>2</mn>'), r'a\sim2')
+
+    def test_tex_specials_in_an_identifier_are_escaped(self):
+        self.assertEqual(tex('<mi>#_&amp;</mi>'), r'\#\_\&')
+
+    def test_tex_specials_in_a_number_are_escaped(self):
+        self.assertEqual(tex('<mn>$1{0}</mn>'), r'\$1\{0\}')
+
+    def test_tex_specials_in_a_bold_number_are_escaped_inside_the_font(self):
+        self.assertEqual(tex('<mn mathvariant="bold">#1</mn>'), r'\mathbf{\#1}')
 
 
 class HandWrittenSymbolsOnceKeptAsPrinted(unittest.TestCase):

@@ -5,10 +5,13 @@ from pathlib import Path
 
 import pytest
 
-from litdown import FormulaStatus, TokenChar, convert, formula_statuses
+from litdown import FormulaStatus, TokenChar, convert, formula_statuses, mathml
 
 _FIXTURES_DIR = Path(__file__).parent / 'fixtures'
-_FIXTURE_DOCUMENTS = sorted(_FIXTURES_DIR.glob('PMC*/PMC*.*.xml')) + sorted((_FIXTURES_DIR / 'elsevier').glob('*.xml'))
+# The committed Elsevier documents, and the latest version of each PMC article fetched into its own directory.
+_FIXTURE_DOCUMENTS = sorted((_FIXTURES_DIR / 'elsevier').glob('*.xml')) + [
+    versions[-1] for d in sorted(_FIXTURES_DIR.glob('PMC*')) if (versions := sorted(d.glob(f'{d.name}.*.xml')))
+]
 
 _OPEN = b'<article xmlns:mml="http://www.w3.org/1998/Math/MathML"><body>'
 _CLOSE = b'</body></article>'
@@ -106,6 +109,119 @@ def test_elsevier_document_lists_its_inline_and_display_formulas_in_order() -> N
         FormulaStatus(0, 'fo1', 'mathml', r'x\leq2', ()),
         FormulaStatus(1, 'fo2', 'mathml', r'\text{⊸}', (TokenChar('⊸', 'math/mi[1]'),)),
     ]
+
+
+_NS_OPEN = b'<article xmlns:mml="http://www.w3.org/1998/Math/MathML" xmlns:xlink="http://www.w3.org/1999/xlink"><body>'
+_X = b'<inline-formula><mml:math><mml:mi>x</mml:mi></mml:math></inline-formula>'
+_CAPTION_LETTERS = 'w' * 112
+# The alt text is cut at 120 characters, inside the caption's formula.
+_GRAPHIC_TABLE_WITH_A_FORMULA_IN_ITS_CAPTION = (
+    _NS_OPEN
+    + b'<table-wrap id="t1"><label>T1</label><caption><p>'
+    + _CAPTION_LETTERS.encode()
+    + b'<inline-formula><mml:math><mml:mi>x</mml:mi><mml:mo>+</mml:mo><mml:mi>y</mml:mi></mml:math></inline-formula>'
+    + b'</p></caption><graphic xlink:href="a.png"/></table-wrap>'
+    + _CLOSE
+)
+_SEC_AND_REF_LIST_TITLED_ALIKE = (
+    _NS_OPEN
+    + b'<sec><title>Refs '
+    + _X
+    + b'</title><ref-list><title>Refs '
+    + _X
+    + b'</title><ref id="r1"><mixed-citation>A.</mixed-citation></ref></ref-list></sec>'
+    + _CLOSE
+)
+_TWO_HEADER_ROWS_ALIKE = (
+    _NS_OPEN
+    + b'<table-wrap id="t1"><table><thead><tr><th>'
+    + _X
+    + b'</th></tr><tr><th>'
+    + _X
+    + b'</th></tr></thead><tbody><tr><td>1</td></tr></tbody></table></table-wrap>'
+    + _CLOSE
+)
+
+
+def test_alt_text_cut_inside_a_formula_is_written_as_before() -> None:
+    assert convert(_GRAPHIC_TABLE_WITH_A_FORMULA_IN_ITS_CAPTION) == (
+        f'<a id="t1"></a>\n\n**T1** {_CAPTION_LETTERS}$x+y$\n\n![T1: {_CAPTION_LETTERS}$x+y](a.png)'
+    )
+
+
+def test_formula_cut_short_in_alt_text_has_no_status_of_its_own() -> None:
+    assert formula_statuses(_GRAPHIC_TABLE_WITH_A_FORMULA_IN_ITS_CAPTION) == [
+        FormulaStatus(0, None, 'mathml', 'x+y', ())
+    ]
+
+
+def test_document_carrying_noncharacters_converts() -> None:
+    doc = (
+        _OPEN
+        + '<p>a ﷐ b <inline-formula><mml:math><mml:mtext>a﷑</mml:mtext></mml:math></inline-formula></p>'.encode()
+        + _CLOSE
+    )
+    assert convert(doc) == 'a ﷐ b $\\text{a﷑}$'
+
+
+def test_ref_list_titled_as_its_section_writes_one_heading() -> None:
+    assert convert(_SEC_AND_REF_LIST_TITLED_ALIKE) == '## Refs $x$\n\n<a id="r1"></a>\nA.'
+
+
+def test_heading_written_once_has_one_status() -> None:
+    assert formula_statuses(_SEC_AND_REF_LIST_TITLED_ALIKE) == [FormulaStatus(0, None, 'mathml', 'x', ())]
+
+
+def test_header_rows_holding_the_same_formula_are_merged_into_one() -> None:
+    assert convert(_TWO_HEADER_ROWS_ALIKE) == '<a id="t1"></a>\n\n**** \n\n| $x$ |\n| --- |\n| 1 |'
+
+
+def test_merged_header_formula_has_one_status() -> None:
+    assert formula_statuses(_TWO_HEADER_ROWS_ALIKE) == [FormulaStatus(0, None, 'mathml', 'x', ())]
+
+
+def test_status_of_an_inline_formula_is_its_latex_on_one_line_as_written() -> None:
+    doc = (
+        _OPEN
+        + b'<p>So <inline-formula id="i1"><mml:math><mml:mtable>'
+        + b'<mml:mtr><mml:mtd><mml:mi>a</mml:mi></mml:mtd></mml:mtr>'
+        + b'<mml:mtr><mml:mtd><mml:mi>b</mml:mi></mml:mtd></mml:mtr>'
+        + b'</mml:mtable></mml:math></inline-formula>.</p>'
+        + _CLOSE
+    )
+    assert formula_statuses(doc) == [FormulaStatus(0, 'i1', 'mathml', r'\begin{array}{c} a \\ b \end{array}', ())]
+
+
+def test_status_of_an_inline_author_tex_formula_is_its_tex_on_one_line_as_written() -> None:
+    doc = _OPEN + b'<p>So <inline-formula id="i1"><tex-math>a\n+b</tex-math></inline-formula>.</p>' + _CLOSE
+    assert formula_statuses(doc) == [FormulaStatus(0, 'i1', 'tex-math', 'a +b', ())]
+
+
+def test_formula_written_out_of_rendering_order_raises() -> None:
+    # The second header row is merged away, so its record takes the body's $x$ and the walk passes $y$.
+    doc = (
+        _NS_OPEN
+        + b'<table-wrap id="t1"><table><thead><tr><th>'
+        + _X
+        + b'</th></tr><tr><th>'
+        + _X
+        + b'</th></tr></thead><tbody><tr><td><inline-formula><mml:math><mml:mi>y</mml:mi></mml:math></inline-formula>'
+        + b'</td><td>'
+        + _X
+        + b'</td></tr></tbody></table></table-wrap>'
+        + _CLOSE
+    )
+    with pytest.raises(ValueError, match=r"formula '\$y\$' at offset \d+ of the Markdown has no status"):
+        formula_statuses(doc)
+
+
+def test_fixture_documents_are_found() -> None:
+    assert _FIXTURE_DOCUMENTS
+
+
+@pytest.mark.parametrize('xml_path', _FIXTURE_DOCUMENTS, ids=lambda p: p.name)
+def test_markdown_is_the_same_while_formulas_are_recorded(xml_path: Path) -> None:
+    assert mathml.record_formulas(lambda: convert(xml_path))[0] == convert(xml_path)
 
 
 @pytest.mark.parametrize('xml_path', _FIXTURE_DOCUMENTS, ids=lambda p: p.name)

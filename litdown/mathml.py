@@ -7,7 +7,7 @@ Public API:
     unaccounted_tokens(elem, latex) — the token characters a LaTeX string does not account for
     FormulaStatus                   — a document formula's LaTeX, and failed when it holds a kept character
     record_formulas(render)         — a rendering's Markdown and the status of each formula it writes
-    write_formula / write_mathml    — how a renderer writes a formula, so record_formulas finds it
+    write_formula / write_mathml    — how a renderer writes a formula, so record_formulas records it
 """
 
 from __future__ import annotations
@@ -19,6 +19,8 @@ import re as _re
 import xml.etree.ElementTree as ET
 from collections.abc import Callable, Iterable, Iterator
 from typing import Literal, NamedTuple
+
+from litdown import common
 
 # ---------------------------------------------------------------------------
 # Lookup tables
@@ -140,6 +142,9 @@ _MO = {
     '$': r'\$',  # DOLLAR SIGN — literal currency symbol
     '#': r'\#',  # NUMBER SIGN — literal hash
     '%': r'\%',  # PERCENT SIGN — literal percent
+    '&': r'\&',
+    '\\': r'\backslash',  # a raw backslash would join the next one into \\, a line break
+    '~': r'\sim',  # a raw tilde is a space
     '|': r'|',
     '‖': r'\|',
     '⊥': r'\perp',
@@ -724,9 +729,18 @@ def _mapped_char(ch: str) -> str | None:
     return None
 
 
+# The ASCII characters TeX math reads as syntax, as an mi or mn writes them.
+_MATH_SPECIALS = {'#': r'\#', '$': r'\$', '%': r'\%', '&': r'\&', '_': r'\_', '{': r'\{', '}': r'\}'}
+
+
+def _escape_math(text: str) -> str:
+    """ASCII token ``text`` with each character of :data:`_MATH_SPECIALS` escaped."""
+    return ''.join(_MATH_SPECIALS.get(ch, ch) for ch in text)
+
+
 def _in_font(cmd: str, text: str) -> str:
-    r"""ASCII ``text`` in a math font command, a percent sign escaped and each space explicit (math drops spaces)."""
-    return cmd + '{' + text.replace('%', r'\%').replace(' ', r'\ ') + '}'
+    r"""ASCII ``text`` in a math font command, TeX specials escaped and each space explicit (math drops spaces)."""
+    return cmd + '{' + _escape_math(text).replace(' ', r'\ ') + '}'
 
 
 def _mapped_token(val: str, cmd: str | None) -> str | None:
@@ -785,7 +799,7 @@ def _join_kids(kids: list) -> str:
     """
     parts: list[str] = []
     for child in kids:
-        tex = mml_to_tex(child)
+        tex = _to_tex(child)
         if _mml_tag(child) == 'mo' and ''.join(child.itertext()).strip() == '\u2061' and parts:
             prev = parts[-1]
             # Only promote multi-char plain text — single chars are variables,
@@ -807,7 +821,7 @@ def _join_kids(kids: list) -> str:
 # ---------------------------------------------------------------------------
 
 
-def mml_to_tex(elem: ET.Element) -> str:  # noqa: C901, PLR0911, PLR0912, PLR0915
+def _to_tex(elem: ET.Element) -> str:  # noqa: C901, PLR0911, PLR0912, PLR0915
     """Recursively convert a MathML element to a LaTeX string."""
     tag = _mml_tag(elem)
     kids = _children(elem)
@@ -823,7 +837,7 @@ def mml_to_tex(elem: ET.Element) -> str:  # noqa: C901, PLR0911, PLR0912, PLR091
         # If mi contains child elements (e.g. mglyph) with no text content,
         # delegate to child converters instead of returning empty string.
         if not val and kids:
-            return _join(mml_to_tex(c) for c in kids)
+            return _join(_to_tex(c) for c in kids)
         cmd = _MATHVARIANT.get(elem.get('mathvariant', ''))
         mapped = _mapped_token(val, cmd)
         if mapped is not None:
@@ -836,12 +850,12 @@ def mml_to_tex(elem: ET.Element) -> str:  # noqa: C901, PLR0911, PLR0912, PLR091
         if not val.isascii() or ' ' in val:
             # Plain mi with spaces (no mathvariant): wrap in \text{} so spaces render.
             return _build_text(val)
-        return val.replace('%', r'\%')
+        return _escape_math(val)
 
     if tag == 'mn':
         val = ''.join(elem.itertext()).strip()
         if not val and kids:
-            return _join(mml_to_tex(c) for c in kids)
+            return _join(_to_tex(c) for c in kids)
         cmd = _MATHVARIANT.get(elem.get('mathvariant', ''))
         mapped = _mapped_token(val, cmd)
         if mapped is not None:
@@ -850,7 +864,7 @@ def mml_to_tex(elem: ET.Element) -> str:  # noqa: C901, PLR0911, PLR0912, PLR091
             return _in_font(cmd, val)
         if not val.isascii():
             return _build_text(val)
-        return val.replace('%', r'\%')
+        return _escape_math(val)
 
     if tag == 'mo':
         val = ''.join(elem.itertext()).strip()
@@ -913,12 +927,12 @@ def mml_to_tex(elem: ET.Element) -> str:  # noqa: C901, PLR0911, PLR0912, PLR091
                     close_ch = ''.join(non_ws[i + 2].itertext()).strip()
                     env = _MATRIX_ENV.get((open_ch, close_ch))
                     if env is not None:
-                        inner = mml_to_tex(non_ws[i + 1])
+                        inner = _to_tex(non_ws[i + 1])
                         inner = _retarget_array(inner, env)
                         parts.append(inner)
                         i += 3
                         continue
-                parts.append(mml_to_tex(c))
+                parts.append(_to_tex(c))
                 i += 1
             if len(parts) != len(non_ws):
                 # At least one substitution happened
@@ -937,13 +951,13 @@ def mml_to_tex(elem: ET.Element) -> str:  # noqa: C901, PLR0911, PLR0912, PLR091
         # First child is the Presentation MathML; the rest are annotations.
         # Skip <annotation> and <annotation-xml> children entirely.
         pres = [c for c in kids if _mml_tag(c) not in ('annotation', 'annotation-xml')]
-        return _join(mml_to_tex(c) for c in pres) if pres else _join(mml_to_tex(c) for c in kids[:1])
+        return _join(_to_tex(c) for c in pres) if pres else _join(_to_tex(c) for c in kids[:1])
 
     if tag == 'mphantom':
-        return r'\phantom{' + _join(mml_to_tex(c) for c in kids) + '}'
+        return r'\phantom{' + _join(_to_tex(c) for c in kids) + '}'
 
     if tag == 'menclose':
-        inner = _join(mml_to_tex(c) for c in kids)
+        inner = _join(_to_tex(c) for c in kids)
         notation = elem.get('notation', 'longdiv')
         # A single element can have multiple space-separated notations; apply
         # them inside-out.
@@ -971,14 +985,14 @@ def mml_to_tex(elem: ET.Element) -> str:  # noqa: C901, PLR0911, PLR0912, PLR091
 
     if tag == 'maction':
         # Static rendering: use the first (selected) child.
-        return mml_to_tex(kids[0]) if kids else ''
+        return _to_tex(kids[0]) if kids else ''
 
     # --------------------------------------------------------- fractions/roots
     if tag == 'mfrac':
         if len(kids) != 2:
-            return _join(mml_to_tex(c) for c in kids)
-        num = _brace_arg(mml_to_tex(kids[0]))
-        den = _brace_arg(mml_to_tex(kids[1]))
+            return _join(_to_tex(c) for c in kids)
+        num = _brace_arg(_to_tex(kids[0]))
+        den = _brace_arg(_to_tex(kids[1]))
         # linethickness="0": stacked without a fraction bar or delimiters.
         # Use \genfrac with empty delimiters rather than \binom, which adds
         # parentheses.  If this mfrac is inside mfenced with ( ), those
@@ -987,50 +1001,50 @@ def mml_to_tex(elem: ET.Element) -> str:  # noqa: C901, PLR0911, PLR0912, PLR091
             return r'\genfrac{}{}{0pt}{}' + num + den
         # bevelled="true" → slanted fraction  a/b
         if elem.get('bevelled') == 'true':
-            return mml_to_tex(kids[0]) + '/' + mml_to_tex(kids[1])
+            return _to_tex(kids[0]) + '/' + _to_tex(kids[1])
         return r'\frac' + num + den
 
     if tag == 'msqrt':
-        return r'\sqrt{' + _join(mml_to_tex(c) for c in kids) + '}'
+        return r'\sqrt{' + _join(_to_tex(c) for c in kids) + '}'
 
     if tag == 'mroot':
         if len(kids) != 2:
-            return r'\sqrt{' + _join(mml_to_tex(c) for c in kids) + '}'
-        base = mml_to_tex(kids[0])
-        index = mml_to_tex(kids[1])
+            return r'\sqrt{' + _join(_to_tex(c) for c in kids) + '}'
+        base = _to_tex(kids[0])
+        index = _to_tex(kids[1])
         return r'\sqrt[' + index + ']{' + base + '}'
 
     # ---------------------------------------------------- scripts / limits
     if tag == 'msup':
         if len(kids) != 2:
-            return _join(mml_to_tex(c) for c in kids)
-        base = _script_base(mml_to_tex(kids[0]), '^')
-        exp = _brace(mml_to_tex(kids[1]))
+            return _join(_to_tex(c) for c in kids)
+        base = _script_base(_to_tex(kids[0]), '^')
+        exp = _brace(_to_tex(kids[1]))
         return base + '^' + exp
 
     if tag == 'msub':
         if len(kids) != 2:
-            return _join(mml_to_tex(c) for c in kids)
-        base = _script_base(mml_to_tex(kids[0]), '_')
-        sub = _brace(mml_to_tex(kids[1]))
+            return _join(_to_tex(c) for c in kids)
+        base = _script_base(_to_tex(kids[0]), '_')
+        sub = _brace(_to_tex(kids[1]))
         return base + '_' + sub
 
     if tag == 'msubsup':
         if len(kids) != 3:
-            return _join(mml_to_tex(c) for c in kids)
+            return _join(_to_tex(c) for c in kids)
         # msubsup adds both; wrap if either would collide.
-        raw_base = mml_to_tex(kids[0])
+        raw_base = _to_tex(kids[0])
         base = _script_base(_script_base(raw_base, '_'), '^')
-        sub = _brace(mml_to_tex(kids[1]))
-        sup = _brace(mml_to_tex(kids[2]))
+        sub = _brace(_to_tex(kids[1]))
+        sup = _brace(_to_tex(kids[2]))
         return base + '_' + sub + '^' + sup
 
     if tag == 'munder':
         if len(kids) != 2:
-            return _join(mml_to_tex(c) for c in kids)
-        base_tex = mml_to_tex(kids[0])
+            return _join(_to_tex(c) for c in kids)
+        base_tex = _to_tex(kids[0])
         under_unicode = ''.join(kids[1].itertext()).strip()
-        under_tex = mml_to_tex(kids[1])
+        under_tex = _to_tex(kids[1])
         mark = _UNDER_MARKS.get(under_unicode)
         if mark:
             return mark + '{' + base_tex + '}'
@@ -1043,12 +1057,12 @@ def mml_to_tex(elem: ET.Element) -> str:  # noqa: C901, PLR0911, PLR0912, PLR091
 
     if tag == 'mover':
         if len(kids) != 2:
-            return _join(mml_to_tex(c) for c in kids)
-        base_tex = mml_to_tex(kids[0])
+            return _join(_to_tex(c) for c in kids)
+        base_tex = _to_tex(kids[0])
         # Check the raw Unicode text first (before operator substitution),
         # then the converted form, so that e.g. → matches \vec via either path.
         over_unicode = ''.join(kids[1].itertext()).strip()
-        over_tex = mml_to_tex(kids[1])
+        over_tex = _to_tex(kids[1])
         acc = _ACCENTS.get(over_unicode) or _ACCENTS.get(over_tex)
         if acc:
             return acc + '{' + base_tex + '}'
@@ -1061,10 +1075,10 @@ def mml_to_tex(elem: ET.Element) -> str:  # noqa: C901, PLR0911, PLR0912, PLR091
 
     if tag == 'munderover':
         if len(kids) != 3:
-            return _join(mml_to_tex(c) for c in kids)
-        raw_base = mml_to_tex(kids[0])
-        under_tex = mml_to_tex(kids[1])
-        over_tex = mml_to_tex(kids[2])
+            return _join(_to_tex(c) for c in kids)
+        raw_base = _to_tex(kids[0])
+        under_tex = _to_tex(kids[1])
+        over_tex = _to_tex(kids[2])
         if raw_base in _LIMIT_OPS:
             base = _script_base(_script_base(raw_base, '_'), '^')
             return base + '_' + _brace(under_tex) + '^' + _brace(over_tex)
@@ -1084,7 +1098,7 @@ def mml_to_tex(elem: ET.Element) -> str:  # noqa: C901, PLR0911, PLR0912, PLR091
         # any extra packages.
         if not kids:
             return ''
-        base = mml_to_tex(kids[0])
+        base = _to_tex(kids[0])
         post: list[str] = []  # post-scripts  (attach to base on the right)
         pre: list[str] = []  # pre-scripts   (attach to {} on the left)
         prescripts = False
@@ -1094,8 +1108,8 @@ def mml_to_tex(elem: ET.Element) -> str:  # noqa: C901, PLR0911, PLR0912, PLR091
                 prescripts = True
                 i += 1
                 continue
-            sub_tex = mml_to_tex(kids[i])
-            sup_tex = mml_to_tex(kids[i + 1]) if i + 1 < len(kids) else ''
+            sub_tex = _to_tex(kids[i])
+            sup_tex = _to_tex(kids[i + 1]) if i + 1 < len(kids) else ''
             none_sub = not sub_tex or sub_tex == 'none'
             none_sup = not sup_tex or sup_tex == 'none'
             if not prescripts:
@@ -1136,7 +1150,7 @@ def mml_to_tex(elem: ET.Element) -> str:  # noqa: C901, PLR0911, PLR0912, PLR091
         if _sole is not None and _mml_tag(_sole) == 'mtable':
             env = _MATRIX_ENV.get((open_ch, close_ch))
             if env is not None:
-                inner = mml_to_tex(_sole)
+                inner = _to_tex(_sole)
                 # Strip the \begin{array}{...} wrapper; replace with named env.
                 inner = _re.sub(
                     r'\\begin\{array\}\{[^}]*\}(.*?)\\end\{array\}',
@@ -1147,18 +1161,21 @@ def mml_to_tex(elem: ET.Element) -> str:  # noqa: C901, PLR0911, PLR0912, PLR091
                 if r'\begin{' + env + r'}' in inner:
                     return inner
 
-        if open_ch in _DELIMITERS and close_ch in _DELIMITERS:
-            left, right = r'\left' + _DELIMITERS[open_ch], r'\right' + _DELIMITERS[close_ch]
+        if open_ch in _DELIMITERS or close_ch in _DELIMITERS:
+            # \left and \right take only a TeX delimiter, and must be paired: a side
+            # empty or with no TeX delimiter is the null delimiter, its character outside.
+            left = r'\left' + _DELIMITERS[open_ch] if open_ch in _DELIMITERS else _operator_tex(open_ch) + r'\left.'
+            right = (
+                r'\right' + _DELIMITERS[close_ch] if close_ch in _DELIMITERS else r'\right.' + _operator_tex(close_ch)
+            )
         else:
-            # \left and \right take only a TeX delimiter, and must be paired: with a
-            # side empty or unmapped, neither side is sized.
-            left, right = (_operator_tex(ch) if ch else '' for ch in (open_ch, close_ch))
+            left, right = _operator_tex(open_ch), _operator_tex(close_ch)
         separators = _mfenced_separators(elem, len(kids))
         parts = [left]
         for i, child in enumerate(kids):
             if i > 0:
                 parts.append(_operator_tex(separators[i - 1]) + ' ')
-            parts.append(mml_to_tex(child))
+            parts.append(_to_tex(child))
         parts.append(right)
         return _join(parts)
 
@@ -1166,17 +1183,17 @@ def mml_to_tex(elem: ET.Element) -> str:  # noqa: C901, PLR0911, PLR0912, PLR091
         # First child is the equation label (displayed outside the table);
         # remaining children are the data cells — treat them like mtr cells.
         data_cells = [c for c in kids if _mml_tag(c) == 'mtd'][1:]
-        return ' & '.join(mml_to_tex(td) for td in data_cells)
+        return ' & '.join(_to_tex(td) for td in data_cells)
 
     if tag == 'mtable':
         rows = []
         for tr in kids:
             tr_tag = _mml_tag(tr)
             if tr_tag == 'mtr':
-                cells = [mml_to_tex(td) for td in tr if _mml_tag(td) == 'mtd']
+                cells = [_to_tex(td) for td in tr if _mml_tag(td) == 'mtd']
                 rows.append(cells)
             elif tr_tag == 'mlabeledtr':
-                rows.append(mml_to_tex(tr).split(' & '))
+                rows.append(_to_tex(tr).split(' & '))
 
         ncols = max((len(r) for r in rows), default=1)
         # Pad each row to ncols so \begin{array} columns stay aligned
@@ -1199,6 +1216,69 @@ def mml_to_tex(elem: ET.Element) -> str:  # noqa: C901, PLR0911, PLR0912, PLR091
     # Unknown element (e.g. Content MathML): concatenate all descendant text,
     # collapsing whitespace so blank lines don't break out of $…$ math mode.
     return _re.sub(r'\s+', ' ', ''.join(elem.itertext())).strip()
+
+
+def mml_to_tex(elem: ET.Element) -> str:
+    r"""Convert a MathML element to a LaTeX string in which every ``\left`` has its ``\right``.
+
+    A fence character with a TeX delimiter is written sized; one with none is
+    written unsized, as its operator. A sized fence with no partner in its
+    brace group or alignment cell is paired with the null delimiter: ``\right.``
+    at the end of that group or cell, ``\left.`` at its start. An mfenced
+    pairs its own sides, a null delimiter standing for an empty side or a side
+    with no TeX delimiter.
+    """
+    return _pair_fences(_to_tex(elem))
+
+
+_TEX_TOKEN = _re.compile(r'\\(?:[A-Za-z]+|.)|[{}&]|[^\\{}&]+', _re.DOTALL)
+
+
+def _pair_fences(tex: str) -> str:
+    r"""``tex`` with each unpaired ``\left`` or ``\right`` paired with a null delimiter in its group or cell.
+
+    A brace group and a ``\begin``…``\end`` environment nest; ``&`` and ``\\``
+    end a cell. A ``}`` with no group open is kept as an ordinary token.
+    """
+    # Each open group: its finished cells' text, and the tokens of its current cell.
+    finished: list[list[str]] = [[]]
+    cells: list[list[str]] = [[]]
+
+    def close_cell() -> str:
+        depth = unmatched = 0
+        for part in cells[-1]:
+            if part == r'\left':
+                depth += 1
+            elif part == r'\right':
+                if depth:
+                    depth -= 1
+                else:
+                    unmatched += 1
+        text = r'\left.' * unmatched + ''.join(cells[-1]) + r'\right.' * depth
+        cells[-1] = []
+        return text
+
+    def close_group() -> str:
+        text = ''.join(finished.pop()) + close_cell()
+        cells.pop()
+        return text
+
+    for part in _TEX_TOKEN.findall(tex):
+        if part in ('{', r'\begin'):
+            cells[-1].append(part)
+            finished.append([])
+            cells.append([])
+        elif part in ('}', r'\end') and len(cells) > 1:
+            body = close_group()
+            cells[-1][-1] += body + part
+        elif part in ('&', r'\\'):
+            finished[-1].append(close_cell() + part)
+        else:
+            cells[-1].append(part)
+    while len(cells) > 1:
+        body = close_group()
+        cells[-1][-1] += body
+    return ''.join(finished[0]) + close_cell()
 
 
 def render_mathml(elem: ET.Element, display: bool = False) -> str:
@@ -1267,7 +1347,7 @@ def _is_mark(elem: ET.Element, tag: str) -> bool:
     script = ''.join(kids[1].itertext()).strip()
     if tag == 'munder':
         return script in _UNDER_MARKS
-    return script in _ACCENTS or mml_to_tex(kids[1]) in _ACCENTS
+    return script in _ACCENTS or _to_tex(kids[1]) in _ACCENTS
 
 
 def _token_runs(elem: ET.Element, path: str, mark: bool = False) -> Iterator[tuple[str, str, str]]:
@@ -1440,21 +1520,19 @@ class FormulaStatus:
 
 
 class _Written(NamedTuple):
-    """A formula written while :func:`record_formulas` renders a document: a :class:`FormulaStatus` but its index."""
+    """A formula written while :func:`record_formulas` runs: its Markdown and its status's fields but the index."""
 
+    md: str
     id: str | None
     source: Literal['mathml', 'tex-math', 'text']
     latex: str
     kept_as_printed: tuple[TokenChar, ...]
 
 
-# The formulas written while :func:`record_formulas` renders a document; None outside one.
+# The formulas written while :func:`record_formulas` runs; None outside one.
 _RECORDING: contextvars.ContextVar[list[_Written] | None] = contextvars.ContextVar(
     'litdown_formula_recording', default=None
 )
-# Unicode noncharacters, which a document does not carry, bracket each recorded formula's Markdown.
-_MARK_OPEN, _MARK_SPLIT, _MARK_CLOSE = '\ufdd0', '\ufdd1', '\ufdd2'
-_MARKED = _re.compile(f'{_MARK_OPEN}(\\d+){_MARK_SPLIT}([^{_MARK_OPEN}-{_MARK_CLOSE}]*){_MARK_CLOSE}')
 
 
 def write_formula(
@@ -1464,52 +1542,104 @@ def write_formula(
     latex: str,
     kept: tuple[TokenChar, ...],
 ) -> str:
-    """Return the Markdown ``md`` that writes a formula, marked for :func:`record_formulas` while it records.
+    """Return ``md``, the Markdown that writes a formula, recording the formula while :func:`record_formulas` runs.
 
-    Each renderer writes every formula through this (or :func:`write_mathml`),
-    so the formulas recorded are the ones its Markdown holds. The other
-    arguments are the :class:`FormulaStatus` fields but the index; a formula
-    with empty ``latex`` is not recorded.
+    Each renderer writes every formula through this (or :func:`write_mathml`).
+    ``md`` is returned unchanged whether or not a recording runs. ``latex`` is
+    the LaTeX ``md`` writes, as written: an inline formula's whitespace is
+    collapsed before it is passed. The other arguments are the
+    :class:`FormulaStatus` fields but the index; a formula with empty
+    ``latex`` is not recorded.
+
+    Raises:
+        ValueError: If ``md`` does not hold ``latex``.
     """
+    if latex not in md:
+        raise ValueError(f'formula Markdown {md!r} does not hold its LaTeX {latex!r}')
     recording = _RECORDING.get()
-    if recording is None or not latex:
-        return md
-    recording.append(_Written(formula_id, source, latex, kept))
-    return f'{_MARK_OPEN}{len(recording) - 1}{_MARK_SPLIT}{md}{_MARK_CLOSE}'
+    if recording is not None and latex:
+        recording.append(_Written(md, formula_id, source, latex, kept))
+    return md
 
 
 def write_mathml(math: ET.Element, formula_id: str | None, display: bool) -> str:
-    """:func:`render_mathml` of ``math``, written through :func:`write_formula`."""
+    """:func:`render_mathml` of ``math`` through :func:`write_formula`, an inline formula's whitespace collapsed."""
     latex = mml_to_tex(math).strip()
+    if not display:
+        latex = common.norm_ws(latex)
     return write_formula(_delimit(latex, display), formula_id, 'mathml', latex, tuple(kept_as_printed(math)))
 
 
 def record_formulas(render: Callable[[], str]) -> tuple[str, list[FormulaStatus]]:
-    """Run ``render``; return the Markdown it writes and the status of each formula in that Markdown, in order.
+    r"""Run ``render``; return the Markdown it writes and the status of each formula in that Markdown, in order.
 
-    A formula a renderer wrote but left out of its Markdown has no status, and
-    one written into it twice has two.
+    While ``render`` runs, each formula written through :func:`write_formula`
+    is recorded, in the order it is written; nothing is added to the Markdown.
+    Afterwards the records are matched to the Markdown in order: each record's
+    Markdown is looked for as a formula at or after the end of the previous
+    match. It is found as a formula where its Markdown (``$latex$`` inline,
+    ``$$latex$$`` or ``$$`` newline ``latex`` newline ``$$`` display) occurs
+    verbatim, the character before it not ``\`` (an escaped dollar) and not
+    ``$`` on both sides (inside a ``$$``-delimited formula), so two inline
+    formulas written edge to edge (``$a$$b$``) are both found. A found record gives a status; one not found
+    there was rendered and not written (a title rendered only to compare it, a
+    caption cut short for alt text, a table header row merged into the one
+    above) and gives none. Two identical formulas are told apart by order
+    alone: a record takes the first occurrence from the search position, so a
+    record rendered and not written takes the next identical formula written
+    after it, and the status carries that record's id.
+
+    A formula written after the walk has passed it (written out of rendering
+    order, or after a record that took a later identical formula) would get
+    no status; the walk raises instead. A formula that a later step rewrites
+    (a ``|`` escaped in a table cell, a line of a display formula prefixed in
+    a block quote or joined with ``<br>`` in a cell) is not found and gets no
+    status.
 
     Raises:
-        ValueError: If the Markdown holds a formula mark that brackets no
-            formula, from a document carrying one of the noncharacters.
+        ValueError: If an occurrence, as a formula, of a recorded formula's
+            Markdown is left without a status.
     """
     recording: list[_Written] = []
     token = _RECORDING.set(recording)
     try:
-        marked = render()
+        md = render()
     finally:
         _RECORDING.reset(token)
     statuses: list[FormulaStatus] = []
-
-    def place(m: _re.Match[str]) -> str:
-        statuses.append(FormulaStatus(len(statuses), *recording[int(m.group(1))]))
-        return m.group(2)
-
-    md = _MARKED.sub(place, marked)
-    if stray := {_MARK_OPEN, _MARK_SPLIT, _MARK_CLOSE} & set(md):
-        raise ValueError(f'Markdown holds a formula mark bracketing no formula: {sorted(stray)}')
+    matched: set[int] = set()
+    pos = 0
+    for written in recording:
+        at = _find_formula(md, written.md, pos)
+        if at is None:
+            continue
+        statuses.append(
+            FormulaStatus(len(statuses), written.id, written.source, written.latex, written.kept_as_printed)
+        )
+        matched.add(at)
+        pos = at + len(written.md)
+    for formula_md in dict.fromkeys(written.md for written in recording):
+        at = _find_formula(md, formula_md, 0)
+        while at is not None:
+            if at not in matched:
+                raise ValueError(
+                    f'formula {formula_md!r} at offset {at} of the Markdown has no status: the Markdown writes it '
+                    'out of the order it was rendered in, or more often than it was rendered'
+                )
+            at = _find_formula(md, formula_md, at + len(formula_md))
     return md, statuses
+
+
+def _find_formula(md: str, formula_md: str, start: int) -> int | None:
+    """The first offset at or after ``start`` where ``formula_md`` stands in ``md`` as a formula; None if none."""
+    at = md.find(formula_md, start)
+    while at != -1:
+        end = at + len(formula_md)
+        before, after = md[at - 1 : at] if at else '', md[end : end + 1]
+        if before != '\\' and (before, after) != ('$', '$'):
+            return at
+        at = md.find(formula_md, at + 1)
+    return None
 
 
 def unaccounted_tokens(math: ET.Element, latex: str) -> list[TokenChar]:

@@ -63,37 +63,35 @@ def convert(source: str | pathlib.Path | bytes | IO[bytes]) -> str:
     "wrong bytes" bugs in the caller, the exact failure mode the Elsevier
     dialect was added to fix.
     """
-    return _render(source)[0]
+    root = _parse_root(source)
+    if root is None:
+        return ''
+    name = common.get_tag(root)
+    if name == 'article':
+        return jats.render(root)
+    if name == 'book-part-wrapper':
+        return jats.render_book_part_wrapper(root)
+    if name == 'full-text-retrieval-response':
+        return elsevier.render(root)
+    raise ValueError(f'unrecognized root element: {root.tag}')
 
 
 def formula_statuses(source: str | pathlib.Path | bytes | IO[bytes]) -> list[FormulaStatus]:
     """List each formula the Markdown of :func:`convert` writes as LaTeX, in the order it writes them, with its status.
 
-    ``source`` is what :func:`convert` takes; the formulas come from the same
-    rendering. A formula is failed when its LaTeX holds a character the
-    converter has no LaTeX mapping for, kept as printed, so it cannot say the
-    formula compiles; every other formula is ok. Each has its index in the
-    list, its id attribute where the XML has one, and the LaTeX written. No
-    model, no LaTeX run: the result depends only on ``source``.
+    ``source`` is what :func:`convert` takes; the statuses come from running
+    :func:`convert` under :func:`litdown.mathml.record_formulas`, which says
+    how a formula is matched to the Markdown. A formula is failed when its
+    LaTeX holds a character the converter has no LaTeX mapping for, kept as
+    printed, so it cannot say the formula compiles; every other formula is
+    ok. Each has its index in the list, its id attribute where the XML has
+    one, and the LaTeX written. No model, no LaTeX run: the result depends
+    only on ``source``.
 
     Raises:
         ValueError: On a root :func:`convert` rejects.
     """
-    return _render(source)[1]
-
-
-def _render(source: str | pathlib.Path | bytes | IO[bytes]) -> tuple[str, list[FormulaStatus]]:
-    root = _parse_root(source)
-    if root is None:
-        return '', []
-    name = common.get_tag(root)
-    if name == 'article':
-        return mathml.record_formulas(lambda: jats.render(root))
-    if name == 'book-part-wrapper':
-        return mathml.record_formulas(lambda: jats.render_book_part_wrapper(root))
-    if name == 'full-text-retrieval-response':
-        return mathml.record_formulas(lambda: elsevier.render(root))
-    raise ValueError(f'unrecognized root element: {root.tag}')
+    return mathml.record_formulas(lambda: convert(source))[1]
 
 
 def _parse_root(source: str | pathlib.Path | bytes | IO[bytes]) -> ET.Element | None:
