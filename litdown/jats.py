@@ -1,7 +1,8 @@
 """Convert JATS XML — an article, or a BITS book part — to semantically-richer Markdown.
 
 Public entry points: :func:`render` for an ``<article>`` root and
-:func:`render_book_part_wrapper` for a ``<book-part-wrapper>`` root.
+:func:`render_book_part_wrapper` for a ``<book-part-wrapper>`` root, and
+:func:`formula_statuses` for the status of each formula either writes.
 """
 
 from __future__ import annotations
@@ -10,11 +11,11 @@ import copy
 import re
 import textwrap
 import xml.etree.ElementTree as ET
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
 
 from litdown import common, mathml
 
-__all__ = ['render', 'render_book_part_wrapper']
+__all__ = ['formula_statuses', 'render', 'render_book_part_wrapper']
 
 
 # Mapping from common <ext-link ext-link-type="..."> values to a URL
@@ -107,24 +108,34 @@ def _extract_tex(tex_math_el: ET.Element) -> str:
 _BARE_MATH_TAGS = frozenset({'math', 'tex-math', 'alternatives'})
 
 
-def _bare_math_md(el: ET.Element) -> str:
-    """Render a bare <math>, <tex-math> or <alternatives> in running text as inline math.
+def _bare_math_source(el: ET.Element) -> ET.Element | None:
+    """The <math> or <tex-math> a bare <math>, <tex-math> or <alternatives> is written from.
 
-    An <alternatives> yields one alternative — its <tex-math>, else its
-    <math> (namespaced or not), else :func:`_formula_body`'s graphic, else
-    the first alternative that renders as inline text — never every
-    alternative in turn.
+    An <alternatives> is written from its <tex-math> child, else its <math>
+    child (namespaced or not); None when it has neither child.
     """
-    tag = common.get_tag(el)
-    if tag == 'math':
-        return mathml.render_mathml(el, display=False)
-    if tag == 'tex-math':
-        return f'${_extract_tex(el)}$'
+    if common.get_tag(el) in ('math', 'tex-math'):
+        return el
     for math_tag in ('tex-math', 'math'):
         math = next((alt for alt in el if common.get_tag(alt) == math_tag), None)
         if math is not None:
-            return _bare_math_md(math)
-    return _formula_body(el, display=False) or next((md for alt in el if (md := inline_to_md(alt).strip())), '')
+            return math
+    return None
+
+
+def _bare_math_md(el: ET.Element) -> str:
+    """Render a bare <math>, <tex-math> or <alternatives> in running text as inline math.
+
+    An <alternatives> yields one alternative — the one :func:`_bare_math_source`
+    picks, else :func:`_formula_body`'s, else the first alternative that
+    renders as inline text — never every alternative in turn.
+    """
+    source = _bare_math_source(el)
+    if source is None:
+        return _formula_body(el, display=False) or next((md for alt in el if (md := inline_to_md(alt).strip())), '')
+    if common.get_tag(source) == 'tex-math':
+        return f'${_extract_tex(source)}$'
+    return mathml.render_mathml(source, display=False)
 
 
 def _heading(level: int, text: str) -> str:
@@ -1137,6 +1148,14 @@ def render_list(lst: ET.Element, level: int = 2) -> str:
     return f'**{title}**\n\n{body}' if title and body else body
 
 
+def _formula_source(formula: ET.Element) -> ET.Element | None:
+    """The element a formula's LaTeX is written from: its first <tex-math> with a body, else its first MathML <math>."""
+    tm = formula.find('.//tex-math')
+    if tm is not None and _extract_tex(tm):
+        return tm
+    return formula.find(f'.//{{{common.MML_NS}}}math')
+
+
 def _formula_body(formula: ET.Element, display: bool) -> str:
     """Render the body of a formula element (display or inline).
 
@@ -1151,14 +1170,12 @@ def _formula_body(formula: ET.Element, display: bool) -> str:
     All three may co-exist inside <alternatives>; descendant search
     picks up whichever is present.
     """
-    tm = formula.find('.//tex-math')
-    if tm is not None:
-        tex = _extract_tex(tm)
-        if tex:
-            return f'$${tex}$$' if display else f'${tex}$'
-    math = formula.find(f'.//{{{common.MML_NS}}}math')
-    if math is not None:
-        return mathml.render_mathml(math, display=display)
+    source = _formula_source(formula)
+    if source is not None and common.get_tag(source) == 'tex-math':
+        tex = _extract_tex(source)
+        return f'$${tex}$$' if display else f'${tex}$'
+    if source is not None:
+        return mathml.render_mathml(source, display=display)
     g = formula.find('.//graphic')
     if g is None:
         g = formula.find('.//inline-graphic')
@@ -1593,18 +1610,22 @@ _ADJACENT_SUP_RE = re.compile(r'</sup><sup>')
 _WRAPPER_META_TAGS = frozenset({'processing-meta', 'collection-meta', 'book-meta'})
 
 
+def _article_parts(
+    root: ET.Element,
+) -> tuple[ET.Element | None, ET.Element | None, ET.Element | None, ET.Element | None]:
+    """An ``<article>``'s rendered parts in order: front, body, back and floats-group."""
+    # <floats-group> (Archiving only) holds the figs/tables a publisher
+    # places at article end rather than inline.
+    return root.find('front'), root.find('body'), root.find('back'), root.find('floats-group')
+
+
 def render(root: ET.Element) -> str:
     """Render a parsed JATS ``<article>`` root to Markdown.
 
     The dispatcher in :func:`litdown.convert` parses and sniffs the root,
     then calls this; it does not re-parse.
     """
-    front = root.find('front')
-    body = root.find('body')
-    back = root.find('back')
-    # <floats-group> (Archiving only) holds the figs/tables a publisher
-    # places at article end rather than inline.
-    floats = root.find('floats-group')
+    front, body, back, floats = _article_parts(root)
     return _render_document(
         [
             render_front(front) if front is not None else '',
@@ -1629,11 +1650,16 @@ def render_book_part_wrapper(root: ET.Element) -> str:
             unit is not a ``<book-part>`` — a ``<book-app>``, ``<preface>``,
             ``<glossary>``, ``<ref-list>``, ...
     """
+    return _render_document(_book_part_sections(_wrapped_book_part(root), level=1))
+
+
+def _wrapped_book_part(root: ET.Element) -> ET.Element:
+    """The one ``<book-part>`` of a ``<book-part-wrapper>``; raises as :func:`render_book_part_wrapper` does."""
     units = [child for child in root if common.get_tag(child) not in _WRAPPER_META_TAGS]
     if len(units) != 1 or common.get_tag(units[0]) != 'book-part':
         held = ' '.join(f'<{common.get_tag(unit)}>' for unit in units) or 'no unit'
         raise ValueError(f'book-part-wrapper holds {held}; only one <book-part> is rendered')
-    return _render_document(_book_part_sections(units[0], level=1))
+    return units[0]
 
 
 def render_book_part(part: ET.Element, level: int) -> str:
@@ -1723,3 +1749,63 @@ _BLOCK_RENDERERS: dict[str, Callable[[ET.Element, int], str]] = {
     'glossary': lambda el, level: render_glossary(el, level + 1),
     'book-part': lambda el, level: render_book_part(el, level + 1),
 }
+
+
+# ---------------------------------------------------------------------------
+# Formula status
+# ---------------------------------------------------------------------------
+
+_FORMULA_TAGS = frozenset({'disp-formula', 'inline-formula'})
+
+
+def _formula_sources(scope: ET.Element) -> Iterator[tuple[ET.Element, ET.Element]]:
+    """Yield ``(formula, source)`` for each formula under ``scope``, in document order.
+
+    A formula is a <disp-formula>, an <inline-formula>, or a bare <math>,
+    <tex-math> or <alternatives> outside one; ``source`` is the <tex-math> or
+    <math> the renderer writes its LaTeX from. A formula with neither is skipped.
+    """
+    for child in scope:
+        tag = common.get_tag(child)
+        if tag in _FORMULA_TAGS:
+            source = _formula_source(child)
+        elif tag in _BARE_MATH_TAGS:
+            source = _bare_math_source(child)
+            if source is None:
+                source = _formula_source(child)
+        else:
+            yield from _formula_sources(child)
+            continue
+        if source is not None:
+            yield child, source
+
+
+def formula_statuses(root: ET.Element) -> list[mathml.FormulaStatus]:
+    """The status of each formula the Markdown of a JATS ``<article>`` or ``<book-part-wrapper>`` writes as LaTeX.
+
+    In XML document order over the parts the renderer writes. A formula's id
+    is its formula element's, else its <math>'s or <tex-math>'s. A formula
+    written from the author's <tex-math> holds no character kept as printed.
+
+    Raises:
+        ValueError: If ``root`` is neither, or is a wrapper
+            :func:`render_book_part_wrapper` rejects.
+    """
+    tag = common.get_tag(root)
+    if tag == 'article':
+        scopes = [part for part in _article_parts(root) if part is not None]
+    elif tag == 'book-part-wrapper':
+        scopes = [_wrapped_book_part(root)]
+    else:
+        raise ValueError(f'not a JATS article or book-part-wrapper: {root.tag}')
+    statuses: list[mathml.FormulaStatus] = []
+    for scope in scopes:
+        for formula, source in _formula_sources(scope):
+            formula_id = formula.get('id') or source.get('id')
+            if common.get_tag(source) == 'tex-math':
+                status = mathml.FormulaStatus(len(statuses), formula_id, 'tex-math', _extract_tex(source), ())
+            else:
+                status = mathml.mathml_formula_status(len(statuses), formula_id, source)
+            if status.latex:
+                statuses.append(status)
+    return statuses

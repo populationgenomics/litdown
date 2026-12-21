@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import re
 import xml.etree.ElementTree as ET
+from collections.abc import Iterator
 from typing import ClassVar
 
 from litdown import common, mathml
@@ -1207,6 +1208,21 @@ def _render_bibliography(renderer: _Renderer, tail: ET.Element) -> str:
 _ADJACENT_SUP_RE = re.compile(r'</sup>[ \t]*<sup>')
 
 
+def _journal_article(root: ET.Element) -> ET.Element | None:
+    """The journal-article element of a response, the part the renderer writes; None when it has none."""
+    original = _find(root, 'originalText')
+    if original is None:
+        return None
+    # The journal-article element is <article> for most titles, but Cell Press
+    # journals (Patterns, iScience, …) use <simple-article>; older content
+    # uses <converted-article>. All share the head/body/tail shape.
+    for atag in ('article', 'simple-article', 'converted-article', 'exam'):
+        article = _find(original, atag)
+        if article is not None:
+            return article
+    return None
+
+
 def render(root: ET.Element) -> str:
     """Render a parsed Elsevier ``<full-text-retrieval-response>`` to Markdown.
 
@@ -1214,16 +1230,7 @@ def render(root: ET.Element) -> str:
     then calls this; it does not re-parse.
     """
     coredata = _find(root, 'coredata')
-    original = _find(root, 'originalText')
-    # The journal-article element is <article> for most titles, but Cell Press
-    # journals (Patterns, iScience, …) use <simple-article>; older content
-    # uses <converted-article>. All share the head/body/tail shape.
-    article = None
-    if original is not None:
-        for atag in ('article', 'simple-article', 'converted-article', 'exam'):
-            article = _find(original, atag)
-            if article is not None:
-                break
+    article = _journal_article(root)
     if article is None:
         # No journal-article body (e.g. a metadata-only response). Fall back
         # to whatever the coredata gives us so the title isn't lost.
@@ -1275,3 +1282,39 @@ def render(root: ET.Element) -> str:
 
     md = '\n\n---\n\n'.join(sections)
     return _ADJACENT_SUP_RE.sub('', md)
+
+
+def _formula_maths(scope: ET.Element) -> Iterator[tuple[ET.Element, ET.Element]]:
+    """Yield ``(formula, math)`` for each formula under ``scope`` with MathML, in document order.
+
+    A formula is a <formula> or <inline-formula>, or a bare <math>; a
+    multi-line <formula> is each of its child <formula>s, as the renderer
+    writes it.
+    """
+    for child in scope:
+        tag = common.get_tag(child)
+        if tag == 'formula' and _children(child, 'formula'):
+            yield from _formula_maths(child)
+        elif tag in ('formula', 'inline-formula', 'math'):
+            math = _find(child, 'math')
+            if math is not None:
+                yield child, math
+        else:
+            yield from _formula_maths(child)
+
+
+def formula_statuses(root: ET.Element) -> list[mathml.FormulaStatus]:
+    """The status of each formula the Markdown of a ``<full-text-retrieval-response>`` writes as LaTeX.
+
+    In XML document order over the journal article, the part the renderer
+    writes. A formula's id is its formula element's, else its <math>'s.
+    """
+    article = _journal_article(root)
+    if article is None:
+        return []
+    statuses: list[mathml.FormulaStatus] = []
+    for formula, math in _formula_maths(article):
+        status = mathml.mathml_formula_status(len(statuses), formula.get('id') or math.get('id'), math)
+        if status.latex:
+            statuses.append(status)
+    return statuses

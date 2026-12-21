@@ -5,15 +5,17 @@ Public API:
     render_mathml(elem, ...)        — wrap in $…$ or $$…$$
     kept_as_printed(elem)           — the characters with no LaTeX mapping, written as printed
     unaccounted_tokens(elem, latex) — the token characters a LaTeX string does not account for
+    FormulaStatus                   — a document formula's LaTeX, and failed when it holds a kept character
 """
 
 from __future__ import annotations
 
 import collections
+import dataclasses
 import re as _re
 import xml.etree.ElementTree as ET
 from collections.abc import Iterable, Iterator
-from typing import NamedTuple
+from typing import Literal, NamedTuple
 
 # ---------------------------------------------------------------------------
 # Lookup tables
@@ -1275,6 +1277,42 @@ def _renderings(ch: str) -> list[collections.Counter[str]]:
         if (symbols or form == '') and collections.Counter(symbols) not in out:
             out.append(collections.Counter(symbols))
     return out
+
+
+@dataclasses.dataclass(frozen=True)
+class FormulaStatus:
+    """One formula of a document as its Markdown writes it, and whether its LaTeX holds a character kept as printed.
+
+    ``index`` is the formula's 0-based position among the document's
+    formulas, ``id`` its id attribute in the XML (None when it has none),
+    ``source`` the element its LaTeX is written from, and ``latex`` that LaTeX
+    without ``$``. ``kept_as_printed`` is :func:`kept_as_printed` of its
+    MathML; it is empty for author TeX.
+    """
+
+    index: int
+    id: str | None
+    source: Literal['mathml', 'tex-math']
+    latex: str
+    kept_as_printed: tuple[TokenChar, ...]
+
+    @property
+    def status(self) -> Literal['ok', 'failed']:
+        """``'failed'`` when the LaTeX holds a character kept as printed, which may not compile; else ``'ok'``."""
+        return 'failed' if self.kept_as_printed else 'ok'
+
+    @property
+    def reason(self) -> str | None:
+        """Why the status is failed, naming each kept character and its place; None when it is ok."""
+        if not self.kept_as_printed:
+            return None
+        chars = ', '.join(f'U+{ord(tc.char):04X} {tc.char} at {tc.path}' for tc in self.kept_as_printed)
+        return f'holds a character with no LaTeX mapping, kept as printed, that may not compile: {chars}'
+
+
+def mathml_formula_status(index: int, formula_id: str | None, math: ET.Element) -> FormulaStatus:
+    """The status of a formula whose LaTeX :func:`render_mathml` writes from ``math``."""
+    return FormulaStatus(index, formula_id, 'mathml', mml_to_tex(math).strip(), tuple(kept_as_printed(math)))
 
 
 def unaccounted_tokens(math: ET.Element, latex: str) -> list[TokenChar]:

@@ -83,6 +83,11 @@ account for, by the converter's tables or as printed. A repair of a
 kept-as-printed character is a new table entry, and passes when
 `unaccounted_tokens` returns nothing for the converter's new output.
 
+`formula_statuses(source)` takes what `convert` takes and lists each formula the Markdown writes as LaTeX, in XML
+document order: its index in the list, its id attribute where the XML has one, the LaTeX written, and whether it was
+written from MathML or the author's `<tex-math>`. A formula whose LaTeX holds a character kept as printed has status
+`failed`, since that character may not compile; every other formula is `ok`. The Markdown carries no marker.
+
 ## What's in the package
 
 ```text
