@@ -1490,9 +1490,11 @@ class FormulaStatus:
     Markdown writes, in the order it writes them; ``id`` its formula's id
     attribute in the XML (None when it has none); ``source`` what its LaTeX is
     written from: MathML, the author's ``<tex-math>``, or a formula element's
-    bare text; and ``latex`` that LaTeX without ``$``. ``kept_as_printed`` is
-    :func:`kept_as_printed` of its MathML; empty for author TeX; for bare text,
-    each non-ASCII character, at the formula element's name.
+    bare text; and ``latex`` that LaTeX without ``$``, as the formula writer
+    wrote it, before a table cell, block quote or list item it stands in
+    rewrites it (:func:`record_formulas`). ``kept_as_printed`` is
+    :func:`kept_as_printed` of its MathML; empty for author TeX; for bare
+    text, each non-ASCII character, at the formula element's name.
     """
 
     index: int
@@ -1575,30 +1577,36 @@ def record_formulas(render: Callable[[], str]) -> tuple[str, list[FormulaStatus]
 
     While ``render`` runs, each formula written through :func:`write_formula`
     is recorded, in the order it is written; nothing is added to the Markdown.
-    Afterwards the records are matched to the Markdown in order: each record's
-    Markdown is looked for as a formula at or after the end of the previous
-    match. It is found as a formula where its Markdown (``$latex$`` inline,
-    ``$$latex$$`` or ``$$`` newline ``latex`` newline ``$$`` display) occurs
-    verbatim, the character before it not ``\`` (an escaped dollar) and not
-    ``$`` on both sides (inside a ``$$``-delimited formula), so two inline
-    formulas written edge to edge (``$a$$b$``) are both found. A found record gives a status; one not found
-    there was rendered and not written (a title rendered only to compare it, a
-    caption cut short for alt text, a table header row merged into the one
-    above) and gives none. Two identical formulas are told apart by order
-    alone: a record takes the first occurrence from the search position, so a
-    record rendered and not written takes the next identical formula written
-    after it, and the status carries that record's id.
+    Afterwards the formulas of the Markdown are found by the delimiter rule of
+    :func:`common.formula_spans`, and the records are paired with them: the
+    longest pairing that keeps both orders and pairs a record only with a
+    formula whose text equals the record's LaTeX under a normal form. The
+    normal form undoes what a step after the formula writer does to a formula:
+    it removes each line break (a newline, or the ``<br>`` a
+    table cell joins lines with) together with the spaces, tabs and ``>``
+    after it (a block quote's ``> ``, a list item's indentation); it reads
+    every spelling of a vertical bar (``|``, ``\|``, ``\vert``, ``\Vert``) as
+    one, since a table cell spells a bar without a ``|``
+    (:func:`common.md_escape_cell`); and it removes ASCII whitespace, which a
+    table cell collapses. It is taken of both sides, so a record and a formula
+    that differ only in these are alike. Each paired record gives a status,
+    whose ``latex`` is the LaTeX as the formula writer wrote it, before any
+    later step.
 
-    A formula written after the walk has passed it (written out of rendering
-    order, or after a record that took a later identical formula) would get
-    no status; the walk raises instead. A formula that a later step rewrites
-    (a ``|`` escaped in a table cell, a line of a display formula prefixed in
-    a block quote or joined with ``<br>`` in a cell) is not found and gets no
-    status.
+    A record left unpaired was rendered and not written, which the walk
+    accepts only when a paired record has the same normal form: a table
+    header row merged into the one above, a reference-list title equal to its
+    section's title. Of two records alike under the normal form, the earlier
+    is paired, and the status carries its id. A formula of the Markdown
+    unlike every record (a price in the prose, ``$5 and US$``) was not
+    written as a formula and has no status.
 
     Raises:
-        ValueError: If an occurrence, as a formula, of a recorded formula's
-            Markdown is left without a status.
+        ValueError: If a formula of the Markdown is left without a status
+            though it is like a record (written more often than rendered, or
+            out of rendering order), or a record is left unpaired with no
+            paired record like it (a formula rewritten past the normal form,
+            or one the delimiter rule does not find).
     """
     recording: list[_Written] = []
     token = _RECORDING.set(recording)
@@ -1606,40 +1614,75 @@ def record_formulas(render: Callable[[], str]) -> tuple[str, list[FormulaStatus]
         md = render()
     finally:
         _RECORDING.reset(token)
-    statuses: list[FormulaStatus] = []
-    matched: set[int] = set()
-    pos = 0
-    for written in recording:
-        at = _find_formula(md, written.md, pos)
-        if at is None:
-            continue
-        statuses.append(
-            FormulaStatus(len(statuses), written.id, written.source, written.latex, written.kept_as_printed)
-        )
-        matched.add(at)
-        pos = at + len(written.md)
-    for formula_md in dict.fromkeys(written.md for written in recording):
-        at = _find_formula(md, formula_md, 0)
-        while at is not None:
-            if at not in matched:
-                raise ValueError(
-                    f'formula {formula_md!r} at offset {at} of the Markdown has no status: the Markdown writes it '
-                    'out of the order it was rendered in, or more often than it was rendered'
-                )
-            at = _find_formula(md, formula_md, at + len(formula_md))
+    spans = list(common.formula_spans(md))
+    span_forms = [_normal_form(span.latex(md)) for span in spans]
+    record_forms = [_normal_form(written.latex) for written in recording]
+    pairs = _pair_in_order(record_forms, span_forms)
+    paired_forms = {record_forms[r] for r in pairs}
+    for r, written in enumerate(recording):
+        if r not in pairs and record_forms[r] not in paired_forms:
+            raise ValueError(
+                f'formula {written.md!r} is rendered and not found in the Markdown, and no formula like it is: '
+                'a later step rewrites it past the normal form, or the delimiter rule does not find it'
+            )
+    record_form_set = set(record_forms)
+    paired_spans = set(pairs.values())
+    for s, span in enumerate(spans):
+        if s not in paired_spans and span_forms[s] in record_form_set:
+            raise ValueError(
+                f'formula {md[span.start : span.end]!r} at offset {span.start} of the Markdown has no status: the '
+                'Markdown writes it more often than it was rendered, or out of the order it was rendered in'
+            )
+    statuses = [
+        FormulaStatus(i, written.id, written.source, written.latex, written.kept_as_printed)
+        for i, written in enumerate(written for r, written in enumerate(recording) if r in pairs)
+    ]
     return md, statuses
 
 
-def _find_formula(md: str, formula_md: str, start: int) -> int | None:
-    """The first offset at or after ``start`` where ``formula_md`` stands in ``md`` as a formula; None if none."""
-    at = md.find(formula_md, start)
-    while at != -1:
-        end = at + len(formula_md)
-        before, after = md[at - 1 : at] if at else '', md[end : end + 1]
-        if before != '\\' and (before, after) != ('$', '$'):
-            return at
-        at = md.find(formula_md, at + 1)
-    return None
+def _pair_in_order(left: list[str], right: list[str]) -> dict[int, int]:
+    """A longest pairing of equal items of ``left`` and ``right`` that keeps both orders, as left index → right index.
+
+    Of two pairings alike in length, the one pairing an earlier ``left`` item
+    with an earlier ``right`` item is taken.
+    """
+    pairs: dict[int, int] = {}
+    head = 0
+    while head < min(len(left), len(right)) and left[head] == right[head]:
+        pairs[head] = head
+        head += 1
+    a, b = left[head:], right[head:]
+    # longest[i][j] is the length of a longest pairing of a[i:] and b[j:].
+    longest = [[0] * (len(b) + 1) for _ in range(len(a) + 1)]
+    for i in range(len(a) - 1, -1, -1):
+        for j in range(len(b) - 1, -1, -1):
+            if a[i] == b[j]:
+                longest[i][j] = longest[i + 1][j + 1] + 1
+            else:
+                longest[i][j] = max(longest[i + 1][j], longest[i][j + 1])
+    i = j = 0
+    while i < len(a) and j < len(b):
+        if a[i] == b[j] and longest[i][j] == longest[i + 1][j + 1] + 1:
+            pairs[head + i] = head + j
+            i, j = i + 1, j + 1
+        elif longest[i + 1][j] >= longest[i][j + 1]:
+            i += 1
+        else:
+            j += 1
+    return pairs
+
+
+# A line break, as a step joins or splits lines, and the block-quote markers and indentation that open the next line.
+_LINE_BREAK_AND_PREFIX = _re.compile(r'(?:<br>|[\n\r\v\f\x1c-\x1e\x85\u2028\u2029])[ \t>]*')
+_BAR_SPELLING = _re.compile(r'(\\[vV]ert(?![A-Za-z])|\\\||\|)|\\.', _re.DOTALL)
+_ASCII_WS_RUN = _re.compile(r'[ \t\n\r\f\v]+')
+
+
+def _normal_form(latex: str) -> str:
+    """``latex`` under the normal form :func:`record_formulas` pairs records and formulas by."""
+    joined = _LINE_BREAK_AND_PREFIX.sub(' ', latex)
+    bars = _BAR_SPELLING.sub(lambda m: '|' if m.group(1) else m.group(0), joined)
+    return _ASCII_WS_RUN.sub('', bars)
 
 
 def unaccounted_tokens(math: ET.Element, latex: str) -> list[TokenChar]:

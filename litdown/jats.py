@@ -95,7 +95,8 @@ def _extract_tex(tex_math_el: ET.Element) -> str:
     m = re.search(r'\\begin\{document\}(.*?)\\end\{document\}', text, re.DOTALL)
     if m:
         text = m.group(1)
-    text = text.strip()
+    # Some publishers' templates open the document body with ``}{}`` before the delimited math.
+    text = re.sub(r'^[{}]+(?=\$)', '', text.strip())
     if text.startswith('$$') and text.endswith('$$'):
         text = text[2:-2].strip()
     elif text.startswith('$') and text.endswith('$'):

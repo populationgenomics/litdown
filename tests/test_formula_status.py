@@ -197,8 +197,7 @@ def test_status_of_an_inline_author_tex_formula_is_its_tex_on_one_line_as_writte
     assert formula_statuses(doc) == [FormulaStatus(0, 'i1', 'tex-math', 'a +b', ())]
 
 
-def test_formula_written_out_of_rendering_order_raises() -> None:
-    # The second header row is merged away, so its record takes the body's $x$ and the walk passes $y$.
+def test_header_row_merged_away_leaves_each_later_formula_its_status() -> None:
     doc = (
         _NS_OPEN
         + b'<table-wrap id="t1"><table><thead><tr><th>'
@@ -211,8 +210,104 @@ def test_formula_written_out_of_rendering_order_raises() -> None:
         + b'</td></tr></tbody></table></table-wrap>'
         + _CLOSE
     )
-    with pytest.raises(ValueError, match=r"formula '\$y\$' at offset \d+ of the Markdown has no status"):
+    assert [(s.index, s.latex) for s in formula_statuses(doc)] == [(0, 'x'), (1, 'y'), (2, 'x')]
+
+
+def test_formula_written_twice_from_one_rendering_raises() -> None:
+    # A graphic-only table's caption is written as its caption and again, within 120 characters, as the image's alt.
+    doc = (
+        _NS_OPEN
+        + b'<table-wrap id="t1"><label>T1</label><caption><p>Rates '
+        + _X
+        + b'</p></caption><graphic xlink:href="a.png"/></table-wrap>'
+        + _CLOSE
+    )
+    with pytest.raises(ValueError, match=r"formula '\$x\$' at offset \d+ of the Markdown has no status"):
         formula_statuses(doc)
+
+
+def test_dollar_signs_in_the_prose_are_not_formulas() -> None:
+    doc = (
+        _OPEN
+        + b'<p>It cost US$5 and $10, or R$2 (R$3), for <inline-formula>'
+        + _X_AT_MOST_2
+        + b'</inline-formula>.</p>'
+        + _CLOSE
+    )
+    assert formula_statuses(doc) == [FormulaStatus(0, None, 'mathml', r'x\leq2', ())]
+
+
+def test_display_formula_in_a_block_quote_has_a_status() -> None:
+    doc = _OPEN + b'<disp-quote><p>So</p><disp-formula id="e1">' + _MULTIMAP + b'</disp-formula></disp-quote>' + _CLOSE
+    assert formula_statuses(doc) == [FormulaStatus(0, 'e1', 'mathml', r'\text{⊸}', (TokenChar('⊸', 'math/mi[1]'),))]
+
+
+def test_display_formula_in_a_list_item_has_a_status() -> None:
+    doc = (
+        _OPEN
+        + b'<list><list-item><p>So</p><disp-formula id="e1">'
+        + _X_AT_MOST_2
+        + b'</disp-formula></list-item></list>'
+        + _CLOSE
+    )
+    assert formula_statuses(doc) == [FormulaStatus(0, 'e1', 'mathml', r'x\leq2', ())]
+
+
+def _in_a_cell(content: bytes) -> bytes:
+    return (
+        _OPEN
+        + b'<table-wrap id="t1"><table><tbody><tr><td>'
+        + content
+        + b'</td></tr></tbody></table></table-wrap>'
+        + _CLOSE
+    )
+
+
+def test_display_formula_in_a_table_cell_has_a_status() -> None:
+    doc = _in_a_cell(b'<disp-formula id="e1">' + _X_AT_MOST_2 + b'</disp-formula>')
+    assert formula_statuses(doc) == [FormulaStatus(0, 'e1', 'mathml', r'x\leq2', ())]
+
+
+_BARRED_MULTIMAP = b'<mml:math><mml:mo>|</mml:mo><mml:mi>&#x22B8;</mml:mi><mml:mo>|</mml:mo></mml:math>'
+_BARRED_X = b'<mml:math><mml:mo>|</mml:mo><mml:mi>x</mml:mi><mml:mo>|</mml:mo></mml:math>'
+_NORM_X = b'<mml:math><mml:mo>&#x2016;</mml:mo><mml:mi>x</mml:mi><mml:mo>&#x2016;</mml:mo></mml:math>'
+
+
+def test_formula_with_a_kept_character_and_bars_in_a_table_cell_is_failed() -> None:
+    doc = _in_a_cell(b'<inline-formula id="i1">' + _BARRED_MULTIMAP + b'</inline-formula>')
+    assert formula_statuses(doc) == [FormulaStatus(0, 'i1', 'mathml', r'|\text{⊸}|', (TokenChar('⊸', 'math/mi[2]'),))]
+
+
+def test_single_bar_in_a_table_cell_formula_is_written_as_vert() -> None:
+    doc = _in_a_cell(b'<inline-formula>' + _BARRED_X + b'</inline-formula>')
+    assert convert(doc).endswith('| $\\vert x\\vert$ |')
+
+
+def test_single_bars_in_a_table_cell_formula_are_reported_as_written() -> None:
+    doc = _in_a_cell(b'<inline-formula id="i1">' + _BARRED_X + b'</inline-formula>')
+    assert formula_statuses(doc) == [FormulaStatus(0, 'i1', 'mathml', '|x|', ())]
+
+
+def test_double_bar_in_a_table_cell_formula_is_written_as_capital_vert() -> None:
+    doc = _in_a_cell(b'<inline-formula>' + _NORM_X + b'</inline-formula>')
+    assert convert(doc).endswith('| $\\Vert x\\Vert$ |')
+
+
+def test_bar_in_the_column_specification_of_a_table_cell_formula_is_escaped() -> None:
+    doc = _in_a_cell(
+        b'<inline-formula><tex-math>\\begin{array}{c|c} a &amp; b \\end{array}</tex-math></inline-formula>'
+    )
+    assert convert(doc).endswith('| $\\begin{array}{c\\|c} a & b \\end{array}$ |')
+
+
+def test_bar_in_table_cell_text_is_escaped() -> None:
+    assert convert(_in_a_cell(b'a|b')).endswith('| a\\|b |')
+
+
+def test_tex_math_opened_by_template_braces_is_written_as_its_formula() -> None:
+    tex = b'\\documentclass[12pt]{minimal}\\begin{document}\n}{}$x^2$\\end{document}'
+    doc = _OPEN + b'<p>So <inline-formula><tex-math>' + tex + b'</tex-math></inline-formula>.</p>' + _CLOSE
+    assert convert(doc) == 'So $x^2$.'
 
 
 def test_fixture_documents_are_found() -> None:
@@ -224,14 +319,26 @@ def test_markdown_is_the_same_while_formulas_are_recorded(xml_path: Path) -> Non
     assert mathml.record_formulas(lambda: convert(xml_path))[0] == convert(xml_path)
 
 
+# Where a later step may put a line break and the block-quote markers or indentation after it, or collapse whitespace.
+_GAP = r'(?:[ \t]|(?:\n|<br>)[ \t>]*)*'
+# How a bar a formula writer wrote stands in a table cell.
+_BAR_IN_THE_MARKDOWN = {'|': r'(?:\||\\vert|\\\|)', r'\|': r'\\(?:\||Vert)'}
+
+
+def _as_written(latex: str) -> str:
+    """A pattern for ``latex`` as it stands in the Markdown after a table cell, block quote or list item."""
+    tokens = [m.group(0) for m in re.finditer(r'\\\||\\[A-Za-z]+|\\.|\S', latex)]
+    return _GAP.join(_BAR_IN_THE_MARKDOWN.get(token, re.escape(token)) for token in tokens)
+
+
 @pytest.mark.parametrize('xml_path', _FIXTURE_DOCUMENTS, ids=lambda p: p.name)
 def test_statuses_are_the_formulas_the_markdown_writes_in_order(xml_path: Path) -> None:
     md = convert(xml_path)
     outside: list[str] = []
     pos = 0
     for status in formula_statuses(xml_path):
-        latex = re.escape(status.latex)
-        written = re.compile(rf'\$\$\n?{latex}\n?\$\$|\${latex}\$')
+        latex = _as_written(status.latex)
+        written = re.compile(rf'\$\${_GAP}{latex}{_GAP}\$\$|\${latex}\$')
         found = written.search(md, pos)
         assert found is not None, f'formula {status.index} {status.latex!r} is not written after offset {pos}'
         outside.append(md[pos : found.start()])

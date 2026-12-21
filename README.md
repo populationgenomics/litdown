@@ -85,13 +85,18 @@ kept-as-printed character is a new table entry, and passes when
 `unaccounted_tokens` returns nothing for the converter's new output.
 
 `formula_statuses(source)` takes what `convert` takes and lists each formula the Markdown writes as LaTeX, in the
-order it writes them: its index in the list, its id attribute where the XML has one, the LaTeX as written, and
-whether it was written from MathML, the author's `<tex-math>` or a formula element's bare text. A formula whose
-LaTeX holds a character kept as printed has status `failed`: the converter has no mapping for that character, so it
-cannot say the formula compiles. Every other formula is `ok`. It runs `convert`, records each formula as it is
-rendered, and finds the records in the Markdown in order; recording leaves the Markdown unchanged. A formula that a
-later step rewrites, such as a `|` escaped in a table cell or a display formula in a block quote, is not found and
-has no status.
+order it writes them: its index in the list, its id attribute where the XML has one, the LaTeX as its formula writer
+wrote it, and whether it was written from MathML, the author's `<tex-math>` or a formula element's bare text. A
+formula whose LaTeX holds a character kept as printed has status `failed`: the converter has no mapping for that
+character, so it cannot say the formula compiles. Every other formula is `ok`. It runs `convert`, records each formula
+as it is rendered, and pairs the records in order with the formulas the Markdown delimits with `$` or `$$`; recording
+leaves the Markdown unchanged. A record and a formula pair when they are equal once what a later step does is undone:
+line breaks with a block quote's `> ` or a list item's indentation after them, a table cell's `<br>`, whitespace, and
+the spelling of a bar. A `$` in the prose that no formula writer wrote, such as a price, is not a formula. It raises
+when a formula of the Markdown is left without a status.
+
+In a table cell a bar inside a formula is written without a `|`, which would split the row: `\vert` for a single bar,
+`\Vert` for a double bar. A `|` outside a formula is escaped `\|`.
 
 ## What's in the package
 
