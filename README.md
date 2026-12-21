@@ -84,19 +84,15 @@ account for, by the converter's tables or as printed. A repair of a
 kept-as-printed character is a new table entry, and passes when
 `unaccounted_tokens` returns nothing for the converter's new output.
 
-`formula_statuses(source)` takes what `convert` takes and lists each formula the Markdown writes as LaTeX, in the
-order it writes them: its index in the list, its id attribute where the XML has one, the LaTeX as its formula writer
-wrote it, and whether it was written from MathML, the author's `<tex-math>` or a formula element's bare text. A
-formula whose LaTeX holds a character kept as printed has status `failed`: the converter has no mapping for that
-character, so it cannot say the formula compiles. Every other formula is `ok`. It runs `convert`, records each formula
-as it is rendered, and pairs the records in order with the formulas the Markdown delimits with `$` or `$$`; recording
-leaves the Markdown unchanged. A record and a formula pair when they are equal once what a later step does is undone:
-line breaks with a block quote's `> ` or a list item's indentation after them, a table cell's `<br>`, whitespace, and
-the spelling of a bar. A `$` in the prose that no formula writer wrote, such as a price, is not a formula. It raises
-when a formula of the Markdown is left without a status.
-
-In a table cell a bar inside a formula is written without a `|`, which would split the row: `\vert` for a single bar,
-`\Vert` for a double bar. A `|` outside a formula is escaped `\|`.
+`formula_statuses(source)` takes what `convert` takes and lists one status for each formula element a formula
+writer renders while `convert` runs (a `<math>`, a `<tex-math>`, or a formula element whose bare text is written), in
+the order of those elements in the XML: its index in the list, its id attribute where the XML has one, the LaTeX as
+its formula writer wrote it, and whether it was written from MathML, the author's `<tex-math>` or bare text. A formula
+whose LaTeX holds a character kept as printed has status `failed`: the converter has no mapping for that character,
+so it cannot say the formula compiles. Every other formula is `ok`. Every formula `convert` writes has a status,
+because a formula cannot be written without its writer running. A formula rendered and then cut or dropped, such as a
+caption cut to its alt text, has one too, so the list can hold a formula the Markdown does not show in full, and never
+misses one it shows. An element rendered more than once has one status. Recording leaves the Markdown unchanged.
 
 ## What's in the package
 

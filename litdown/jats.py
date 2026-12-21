@@ -6,7 +6,6 @@ Public entry points: :func:`render` for an ``<article>`` root and
 
 from __future__ import annotations
 
-import copy
 import re
 import textwrap
 import xml.etree.ElementTree as ET
@@ -146,12 +145,13 @@ def _heading(level: int, text: str) -> str:
 # ---------------------------------------------------------------------------
 
 
-def inline_to_md(elem: ET.Element | None) -> str:
+def inline_to_md(elem: ET.Element | None, replace: Mapping[ET.Element, str] | None = None) -> str:  # noqa: PLR0912
     """Render an element's mixed content as inline Markdown.
 
     Output is always a single line: PMC OA JATS is pretty-printed, and
     every markdown construct this feeds (heading, list item, table row,
-    caption line) is line-terminated. See :func:`common.norm_ws`.
+    caption line) is line-terminated. See :func:`common.norm_ws`. A
+    descendant in ``replace`` is written as its text there, then its tail.
     """
     if elem is None:
         return ''
@@ -162,15 +162,17 @@ def inline_to_md(elem: ET.Element | None) -> str:
 
     for child in elem:
         tag = common.get_tag(child)
+        if replace is not None and child in replace:
+            buf.append(replace[child])
         # A formula or graphic renders from the element itself; its inner Markdown only as a fallback.
-        if tag == 'inline-formula':
-            buf.append(_render_inline_formula(child) or inline_to_md(child))
+        elif tag == 'inline-formula':
+            buf.append(_render_inline_formula(child) or inline_to_md(child, replace))
         elif tag in ('inline-graphic', 'graphic', 'media'):
             buf.append(common.norm_ws(_render_graphic(child, 0).replace('\n', ' ')))
         elif tag in _BARE_MATH_TAGS:
             buf.append(_bare_math_md(child))
         else:
-            inner = inline_to_md(child)
+            inner = inline_to_md(child, replace)
 
             # Shared inline typographic leaves (italic/bold/sup/sub/underline/
             # monospace/strike). JATS tag names line up 1:1 with the canonical
@@ -1161,7 +1163,7 @@ def _formula_md(source: ET.Element, formula_id: str | None, display: bool) -> st
     if common.get_tag(source) == 'tex-math':
         tex = _extract_tex(source) if display else common.norm_ws(_extract_tex(source))
         md = f'$${tex}$$' if display else f'${tex}$'
-        return mathml.write_formula(md, formula_id, 'tex-math', tex, ())
+        return mathml.write_formula(md, source, formula_id, 'tex-math', tex, ())
     return mathml.write_mathml(source, formula_id, display)
 
 
@@ -1212,7 +1214,7 @@ def render_formula(formula: ET.Element) -> str:
     if not text:
         return ''
     kept = tuple(mathml.TokenChar(ch, 'disp-formula') for ch in text if not ch.isascii())
-    return f'{anchor}{mathml.write_formula(f"$${text}$$", fid or None, "text", text, kept)}{label_suffix}'
+    return f'{anchor}{mathml.write_formula(f"$${text}$$", formula, fid or None, "text", text, kept)}{label_suffix}'
 
 
 # ---------------------------------------------------------------------------
@@ -1360,7 +1362,7 @@ def render_fn_group(fn_group: ET.Element, level: int = 2) -> str:
     return '\n\n'.join(blocks)
 
 
-def _render_mixed_citation(ec: ET.Element) -> str:  # noqa: PLR0912
+def _render_mixed_citation(ec: ET.Element) -> str:
     """Render a <mixed-citation> as a single inline string.
 
     JATS <mixed-citation> is a free-form text container with optional
@@ -1371,56 +1373,34 @@ def _render_mixed_citation(ec: ET.Element) -> str:  # noqa: PLR0912
       PMIDs) would otherwise concatenate into a single unbroken digit
       run. They're re-emitted at the end as proper hyperlinks unless
       already present in the inline text.
-    * Flatten <person-group> in place. inline_to_md walks
+    * Flatten <person-group>. inline_to_md walks
       <name>/<surname> + <given-names> as bare text with no spacing
-      ("AdamZ.AdamskaI."), so we replace the element with a
+      ("AdamZ.AdamskaI."), so the element is written as a
       pre-formatted "Surname Initials, ..." string.
+
+    Both are replacements passed to inline_to_md; the tree is not changed,
+    so a formula in the citation is written from the document's own element.
     """
-    pruned = copy.deepcopy(ec)
-
-    # Strip <pub-id> descendants (rendered separately at the end).
-    for parent in list(pruned.iter()):
-        for child in list(parent):
-            if common.get_tag(child) == 'pub-id':
-                if child.tail:
-                    idx = list(parent).index(child)
-                    if idx == 0:
-                        parent.text = (parent.text or '') + child.tail
-                    else:
-                        prev = parent[idx - 1]
-                        prev.tail = (prev.tail or '') + child.tail
-                parent.remove(child)
-
-    # Replace <person-group> with a flattened "Author1, Author2, ..." text.
-    for parent in list(pruned.iter()):
-        for child in list(parent):
-            if common.get_tag(child) != 'person-group':
-                continue
+    replace: dict[ET.Element, str] = {}
+    for el in ec.iter():
+        tag = common.get_tag(el)
+        if tag == 'pub-id':
+            replace[el] = ''
+        elif tag == 'person-group':
             authors = []
-            for sub in child:
-                tag = common.get_tag(sub)
-                if tag == 'name':
+            for sub in el:
+                sub_tag = common.get_tag(sub)
+                if sub_tag == 'name':
                     sn = common.flat(sub.findtext('surname'))
                     gn = common.flat(sub.findtext('given-names'))
                     authors.append(f'{sn} {gn}'.strip())
-                elif tag in {'string-name', 'collab'}:
+                elif sub_tag in {'string-name', 'collab'}:
                     authors.append(common.flat_text(sub))
-                elif tag == 'etal':
+                elif sub_tag == 'etal':
                     authors.append('et al.')
-            joined = ', '.join(a for a in authors if a)
-            # Replace the child with a TEXT-only representation by rewriting
-            # parent.text/preceding-sibling.tail and removing the element.
-            idx = list(parent).index(child)
-            tail = child.tail or ''
-            replacement = (joined + tail) if joined else tail
-            if idx == 0:
-                parent.text = (parent.text or '') + replacement
-            else:
-                prev = parent[idx - 1]
-                prev.tail = (prev.tail or '') + replacement
-            parent.remove(child)
+            replace[el] = ', '.join(a for a in authors if a)
 
-    body = inline_to_md(pruned).strip()
+    body = inline_to_md(ec, replace).strip()
 
     id_parts = []
     for pid in ec.findall('.//pub-id'):

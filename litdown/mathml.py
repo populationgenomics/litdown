@@ -6,7 +6,7 @@ Public API:
     kept_as_printed(elem)           — the characters with no LaTeX mapping, written as printed
     unaccounted_tokens(elem, latex) — the token characters a LaTeX string does not account for
     FormulaStatus                   — a document formula's LaTeX, and failed when it holds a kept character
-    record_formulas(render)         — a rendering's Markdown and the status of each formula it writes
+    record_formulas(doc, render)    — a rendering's Markdown and the status of each formula element it renders
     write_formula / write_mathml    — how a renderer writes a formula, so record_formulas records it
 """
 
@@ -731,11 +731,12 @@ def _mapped_char(ch: str) -> str | None:
 
 # The ASCII characters TeX math reads as syntax, as an mi or mn writes them.
 _MATH_SPECIALS = {'#': r'\#', '$': r'\$', '%': r'\%', '&': r'\&', '_': r'\_', '{': r'\{', '}': r'\}'}
+_MATH_SPECIAL_RE = _re.compile(r'(?<!\\)[#$%&_{}]')
 
 
 def _escape_math(text: str) -> str:
-    """ASCII token ``text`` with each character of :data:`_MATH_SPECIALS` escaped."""
-    return ''.join(_MATH_SPECIALS.get(ch, ch) for ch in text)
+    """ASCII token ``text`` with each character of :data:`_MATH_SPECIALS` escaped that no backslash already escapes."""
+    return _MATH_SPECIAL_RE.sub(lambda m: _MATH_SPECIALS[m.group(0)], text)
 
 
 def _in_font(cmd: str, text: str) -> str:
@@ -1484,15 +1485,14 @@ def _renderings(ch: str) -> list[collections.Counter[str]]:
 
 @dataclasses.dataclass(frozen=True)
 class FormulaStatus:
-    """One formula a document's Markdown writes, and whether its LaTeX holds a character kept as printed.
+    """A formula element a conversion rendered, and whether its LaTeX holds a character kept as printed.
 
-    ``index`` is the formula's 0-based position among the formulas the
-    Markdown writes, in the order it writes them; ``id`` its formula's id
-    attribute in the XML (None when it has none); ``source`` what its LaTeX is
-    written from: MathML, the author's ``<tex-math>``, or a formula element's
-    bare text; and ``latex`` that LaTeX without ``$``, as the formula writer
-    wrote it, before a table cell, block quote or list item it stands in
-    rewrites it (:func:`record_formulas`). ``kept_as_printed`` is
+    ``index`` is the status's 0-based position among the statuses of a
+    conversion, which are in document order (:func:`record_formulas`); ``id``
+    its formula's id attribute in the XML (None when it has none); ``source``
+    what its LaTeX is written from: MathML, the author's ``<tex-math>``, or a
+    formula element's bare text; and ``latex`` that LaTeX without ``$``, as
+    the formula writer wrote it. ``kept_as_printed`` is
     :func:`kept_as_printed` of its MathML; empty for author TeX; for bare
     text, each non-ASCII character, at the formula element's name.
     """
@@ -1521,24 +1521,25 @@ class FormulaStatus:
         return f'holds a character with no LaTeX mapping, kept as printed, so it cannot be said to compile: {chars}'
 
 
-class _Written(NamedTuple):
-    """A formula written while :func:`record_formulas` runs: its Markdown and its status's fields but the index."""
+class _Rendered(NamedTuple):
+    """A formula rendered while :func:`record_formulas` runs: its element and its status's fields but the index."""
 
-    md: str
+    element: ET.Element
     id: str | None
     source: Literal['mathml', 'tex-math', 'text']
     latex: str
     kept_as_printed: tuple[TokenChar, ...]
 
 
-# The formulas written while :func:`record_formulas` runs; None outside one.
-_RECORDING: contextvars.ContextVar[list[_Written] | None] = contextvars.ContextVar(
+# The formulas rendered while :func:`record_formulas` runs; None outside one.
+_RECORDING: contextvars.ContextVar[list[_Rendered] | None] = contextvars.ContextVar(
     'litdown_formula_recording', default=None
 )
 
 
 def write_formula(
     md: str,
+    element: ET.Element,
     formula_id: str | None,
     source: Literal['mathml', 'tex-math', 'text'],
     latex: str,
@@ -1547,9 +1548,11 @@ def write_formula(
     """Return ``md``, the Markdown that writes a formula, recording the formula while :func:`record_formulas` runs.
 
     Each renderer writes every formula through this (or :func:`write_mathml`).
-    ``md`` is returned unchanged whether or not a recording runs. ``latex`` is
-    the LaTeX ``md`` writes, as written: an inline formula's whitespace is
-    collapsed before it is passed. The other arguments are the
+    ``md`` is returned unchanged whether or not a recording runs. ``element``
+    is the element the formula is written from: a ``<math>``, a
+    ``<tex-math>``, or the formula element whose bare text is written.
+    ``latex`` is the LaTeX ``md`` writes, as written: an inline formula's
+    whitespace is collapsed before it is passed. The other arguments are the
     :class:`FormulaStatus` fields but the index; a formula with empty
     ``latex`` is not recorded.
 
@@ -1560,7 +1563,7 @@ def write_formula(
         raise ValueError(f'formula Markdown {md!r} does not hold its LaTeX {latex!r}')
     recording = _RECORDING.get()
     if recording is not None and latex:
-        recording.append(_Written(md, formula_id, source, latex, kept))
+        recording.append(_Rendered(element, formula_id, source, latex, kept))
     return md
 
 
@@ -1569,120 +1572,44 @@ def write_mathml(math: ET.Element, formula_id: str | None, display: bool) -> str
     latex = mml_to_tex(math).strip()
     if not display:
         latex = common.norm_ws(latex)
-    return write_formula(_delimit(latex, display), formula_id, 'mathml', latex, tuple(kept_as_printed(math)))
+    return write_formula(_delimit(latex, display), math, formula_id, 'mathml', latex, tuple(kept_as_printed(math)))
 
 
-def record_formulas(render: Callable[[], str]) -> tuple[str, list[FormulaStatus]]:
-    r"""Run ``render``; return the Markdown it writes and the status of each formula in that Markdown, in order.
+def record_formulas(
+    document: ET.Element, render: Callable[[ET.Element], str]
+) -> tuple[str, dict[ET.Element, FormulaStatus]]:
+    """Run ``render`` on ``document``; return its Markdown and the status of each formula element it renders.
 
     While ``render`` runs, each formula written through :func:`write_formula`
-    is recorded, in the order it is written; nothing is added to the Markdown.
-    Afterwards the formulas of the Markdown are found by the delimiter rule of
-    :func:`common.formula_spans`, and the records are paired with them: the
-    longest pairing that keeps both orders and pairs a record only with a
-    formula whose text equals the record's LaTeX under a normal form. The
-    normal form undoes what a step after the formula writer does to a formula:
-    it removes each line break (a newline, or the ``<br>`` a
-    table cell joins lines with) together with the spaces, tabs and ``>``
-    after it (a block quote's ``> ``, a list item's indentation); it reads
-    every spelling of a vertical bar (``|``, ``\|``, ``\vert``, ``\Vert``) as
-    one, since a table cell spells a bar without a ``|``
-    (:func:`common.md_escape_cell`); and it removes ASCII whitespace, which a
-    table cell collapses. It is taken of both sides, so a record and a formula
-    that differ only in these are alike. Each paired record gives a status,
-    whose ``latex`` is the LaTeX as the formula writer wrote it, before any
-    later step.
+    is recorded with the element it is written from; nothing is added to the
+    Markdown. Each element recorded has one status, from its first rendering
+    (a title rendered to compare it and again to write it, a cell repeated by
+    a rowspan, a caption rendered for alt text and again as the caption),
+    keyed by the element and in the element's order in ``document``.
 
-    A record left unpaired was rendered and not written, which the walk
-    accepts only when a paired record has the same normal form: a table
-    header row merged into the one above, a reference-list title equal to its
-    section's title. Of two records alike under the normal form, the earlier
-    is paired, and the status carries its id. A formula of the Markdown
-    unlike every record (a price in the prose, ``$5 and US$``) was not
-    written as a formula and has no status.
+    Every formula the Markdown writes has a status, since a formula is
+    written only through :func:`write_formula`. One rendered and then cut or
+    dropped (a caption cut to its alt text) has a status too, so the statuses
+    may hold a formula the Markdown does not show in full.
 
     Raises:
-        ValueError: If a formula of the Markdown is left without a status
-            though it is like a record (written more often than rendered, or
-            out of rendering order), or a record is left unpaired with no
-            paired record like it (a formula rewritten past the normal form,
-            or one the delimiter rule does not find).
+        ValueError: If a formula is written from an element not in ``document``.
     """
-    recording: list[_Written] = []
+    recording: list[_Rendered] = []
     token = _RECORDING.set(recording)
     try:
-        md = render()
+        md = render(document)
     finally:
         _RECORDING.reset(token)
-    spans = list(common.formula_spans(md))
-    span_forms = [_normal_form(span.latex(md)) for span in spans]
-    record_forms = [_normal_form(written.latex) for written in recording]
-    pairs = _pair_in_order(record_forms, span_forms)
-    paired_forms = {record_forms[r] for r in pairs}
-    for r, written in enumerate(recording):
-        if r not in pairs and record_forms[r] not in paired_forms:
-            raise ValueError(
-                f'formula {written.md!r} is rendered and not found in the Markdown, and no formula like it is: '
-                'a later step rewrites it past the normal form, or the delimiter rule does not find it'
-            )
-    record_form_set = set(record_forms)
-    paired_spans = set(pairs.values())
-    for s, span in enumerate(spans):
-        if s not in paired_spans and span_forms[s] in record_form_set:
-            raise ValueError(
-                f'formula {md[span.start : span.end]!r} at offset {span.start} of the Markdown has no status: the '
-                'Markdown writes it more often than it was rendered, or out of the order it was rendered in'
-            )
-    statuses = [
-        FormulaStatus(i, written.id, written.source, written.latex, written.kept_as_printed)
-        for i, written in enumerate(written for r, written in enumerate(recording) if r in pairs)
-    ]
-    return md, statuses
-
-
-def _pair_in_order(left: list[str], right: list[str]) -> dict[int, int]:
-    """A longest pairing of equal items of ``left`` and ``right`` that keeps both orders, as left index → right index.
-
-    Of two pairings alike in length, the one pairing an earlier ``left`` item
-    with an earlier ``right`` item is taken.
-    """
-    pairs: dict[int, int] = {}
-    head = 0
-    while head < min(len(left), len(right)) and left[head] == right[head]:
-        pairs[head] = head
-        head += 1
-    a, b = left[head:], right[head:]
-    # longest[i][j] is the length of a longest pairing of a[i:] and b[j:].
-    longest = [[0] * (len(b) + 1) for _ in range(len(a) + 1)]
-    for i in range(len(a) - 1, -1, -1):
-        for j in range(len(b) - 1, -1, -1):
-            if a[i] == b[j]:
-                longest[i][j] = longest[i + 1][j + 1] + 1
-            else:
-                longest[i][j] = max(longest[i + 1][j], longest[i][j + 1])
-    i = j = 0
-    while i < len(a) and j < len(b):
-        if a[i] == b[j] and longest[i][j] == longest[i + 1][j + 1] + 1:
-            pairs[head + i] = head + j
-            i, j = i + 1, j + 1
-        elif longest[i + 1][j] >= longest[i][j + 1]:
-            i += 1
-        else:
-            j += 1
-    return pairs
-
-
-# A line break, as a step joins or splits lines, and the block-quote markers and indentation that open the next line.
-_LINE_BREAK_AND_PREFIX = _re.compile(r'(?:<br>|[\n\r\v\f\x1c-\x1e\x85\u2028\u2029])[ \t>]*')
-_BAR_SPELLING = _re.compile(r'(\\[vV]ert(?![A-Za-z])|\\\||\|)|\\.', _re.DOTALL)
-_ASCII_WS_RUN = _re.compile(r'[ \t\n\r\f\v]+')
-
-
-def _normal_form(latex: str) -> str:
-    """``latex`` under the normal form :func:`record_formulas` pairs records and formulas by."""
-    joined = _LINE_BREAK_AND_PREFIX.sub(' ', latex)
-    bars = _BAR_SPELLING.sub(lambda m: '|' if m.group(1) else m.group(0), joined)
-    return _ASCII_WS_RUN.sub('', bars)
+    first: dict[ET.Element, _Rendered] = {}
+    for rendered in recording:
+        first.setdefault(rendered.element, rendered)
+    position = {element: i for i, element in enumerate(document.iter())}
+    for element in first:
+        if element not in position:
+            raise ValueError(f'formula written from <{element.tag}>, an element not in the document')
+    ordered = sorted(first.values(), key=lambda rendered: position[rendered.element])
+    return md, {r.element: FormulaStatus(i, r.id, r.source, r.latex, r.kept_as_printed) for i, r in enumerate(ordered)}
 
 
 def unaccounted_tokens(math: ET.Element, latex: str) -> list[TokenChar]:

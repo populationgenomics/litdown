@@ -66,6 +66,35 @@ def convert(source: str | pathlib.Path | bytes | IO[bytes]) -> str:
     root = _parse_root(source)
     if root is None:
         return ''
+    return _render(root)
+
+
+def formula_statuses(source: str | pathlib.Path | bytes | IO[bytes]) -> list[FormulaStatus]:
+    """List the status of each formula element :func:`convert` renders, in document order.
+
+    ``source`` is what :func:`convert` takes. A status is ``failed`` when its
+    LaTeX holds a character the converter has no LaTeX mapping for, kept as
+    printed, so it cannot say the formula compiles; every other is ``ok``.
+    Each formula element a formula writer renders while :func:`convert` runs
+    has one status, however often it is rendered, at its position in the
+    source tree (:func:`litdown.mathml.record_formulas`). Every formula the
+    Markdown writes has a status, since a formula is written only by its
+    writer. A formula rendered and then cut or dropped (a caption cut to its
+    alt text) has one too, so the list may hold a formula the Markdown does
+    not show in full, and never misses one it shows. No model, no LaTeX run:
+    the result depends only on ``source``.
+
+    Raises:
+        ValueError: On a root :func:`convert` rejects.
+    """
+    root = _parse_root(source)
+    if root is None:
+        return []
+    return list(mathml.record_formulas(root, _render)[1].values())
+
+
+def _render(root: ET.Element) -> str:
+    """The Markdown of a parsed document, by the dialect its root names."""
     name = common.get_tag(root)
     if name == 'article':
         return jats.render(root)
@@ -74,24 +103,6 @@ def convert(source: str | pathlib.Path | bytes | IO[bytes]) -> str:
     if name == 'full-text-retrieval-response':
         return elsevier.render(root)
     raise ValueError(f'unrecognized root element: {root.tag}')
-
-
-def formula_statuses(source: str | pathlib.Path | bytes | IO[bytes]) -> list[FormulaStatus]:
-    """List each formula the Markdown of :func:`convert` writes as LaTeX, in the order it writes them, with its status.
-
-    ``source`` is what :func:`convert` takes; the statuses come from running
-    :func:`convert` under :func:`litdown.mathml.record_formulas`, which says
-    how a formula is matched to the Markdown. A formula is failed when its
-    LaTeX holds a character the converter has no LaTeX mapping for, kept as
-    printed, so it cannot say the formula compiles; every other formula is
-    ok. Each has its index in the list, its id attribute where the XML has
-    one, and the LaTeX written. No model, no LaTeX run: the result depends
-    only on ``source``.
-
-    Raises:
-        ValueError: On a root :func:`convert` rejects.
-    """
-    return mathml.record_formulas(lambda: convert(source))[1]
 
 
 def _parse_root(source: str | pathlib.Path | bytes | IO[bytes]) -> ET.Element | None:

@@ -743,6 +743,12 @@ class HandWrittenOperatorAndTokenSpecials(unittest.TestCase):
     def test_tex_specials_in_a_bold_number_are_escaped_inside_the_font(self):
         self.assertEqual(tex('<mn mathvariant="bold">#1</mn>'), r'\mathbf{\#1}')
 
+    def test_brace_an_identifier_already_escapes_is_kept(self):
+        self.assertEqual(tex(r'<mi>\{</mi>'), r'\{')
+
+    def test_underscore_an_identifier_already_escapes_is_kept(self):
+        self.assertEqual(tex(r'<mi>\_</mi>'), r'\_')
+
 
 class HandWrittenSymbolsOnceKeptAsPrinted(unittest.TestCase):
     """Symbols found as printed in stored articles' formulas: each now has its LaTeX, and the check accounts for it."""

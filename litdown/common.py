@@ -19,8 +19,7 @@ from __future__ import annotations
 import re
 import textwrap
 import xml.etree.ElementTree as ET
-from collections.abc import Iterable, Iterator, Sequence
-from typing import NamedTuple
+from collections.abc import Iterable, Sequence
 
 XLINK_NS = 'http://www.w3.org/1999/xlink'
 MML_NS = 'http://www.w3.org/1998/Math/MathML'
@@ -73,115 +72,8 @@ def flat_text(elem: ET.Element | None) -> str:
 
 
 def md_escape_cell(text: str) -> str:
-    r"""Flatten to one line — a GFM row cannot span lines — and keep every ``|`` from splitting the row.
-
-    Outside a formula (:func:`formula_spans`) a ``|`` is escaped ``\|``. Inside
-    one, ``\|`` is LaTeX's double bar to a reader that does not undo the
-    table's escape, so a bar is spelled without a ``|``: a single bar ``|`` as
-    ``\vert``, a double bar ``\|`` as ``\Vert``, each followed by a space
-    where a letter follows. A ``|`` in the column specification of an
-    ``array`` or ``tabular`` has no such spelling and is escaped ``\|``.
-    """
-    line = flat(text)
-    out: list[str] = []
-    pos = 0
-    for span in formula_spans(line):
-        out.append(line[pos : span.start].replace('|', '\\|'))
-        out.append(span.delimiter + _spell_bars(span.latex(line)) + span.delimiter)
-        pos = span.end
-    out.append(line[pos:].replace('|', '\\|'))
-    return ''.join(out)
-
-
-# A LaTeX token: an array or tabular column specification, a control word, a control symbol, or a character.
-_BAR_TOKEN_RE = re.compile(
-    r'(\\begin\{(?:array|tabular)\}\{[^{}]*\})|\\[A-Za-z]+|\\.|.',
-    re.DOTALL,
-)
-
-
-def _spell_bars(latex: str) -> str:
-    r"""``latex`` with each bar spelled without a ``|``, as :func:`md_escape_cell` says."""
-    out: list[str] = []
-    for m in _BAR_TOKEN_RE.finditer(latex):
-        token = m.group(0)
-        if m.group(1):
-            out.append(token.replace('|', '\\|'))
-            continue
-        word = {'|': r'\vert', r'\|': r'\Vert'}.get(token)
-        if word is None:
-            out.append(token)
-            continue
-        following = latex[m.end() : m.end() + 1]
-        out.append(word + ' ' if following.isascii() and following.isalpha() else word)
-    return ''.join(out)
-
-
-class FormulaSpan(NamedTuple):
-    """Where a formula stands in Markdown: ``md[start:end]``, between ``delimiter`` (``$`` or ``$$``) on each side."""
-
-    start: int
-    end: int
-    delimiter: str
-
-    def latex(self, md: str) -> str:
-        """The formula's text between its delimiters in ``md``."""
-        width = len(self.delimiter)
-        return md[self.start + width : self.end - width]
-
-
-def formula_spans(md: str) -> Iterator[FormulaSpan]:
-    r"""Yield each formula of ``md`` in order, by the delimiter rule litdown writes formulas to.
-
-    Scanning from the start, outside a formula: a backslash escapes the
-    character after it; ``$$`` opens a display formula, closed by the next
-    ``$$``; and ``$`` before a character that is not whitespace opens an
-    inline formula, closed by the next ``$`` on the same line when the
-    character before that ``$`` is not whitespace. Inside a formula a
-    backslash escapes the character after it. A delimiter with no closing one
-    is text, as is a ``$`` before whitespace, so a price (``$5 and $10``) is
-    not a formula. Code is not skipped: a formula in monospace text is written
-    inside a code span.
-    """
-    i, n = 0, len(md)
-    while i < n:
-        ch = md[i]
-        if ch == '\\':
-            i += 2
-        elif md.startswith('$$', i):
-            close = _formula_close(md, i + 2, display=True)
-            if close is None:
-                i += 2
-            else:
-                yield FormulaSpan(i, close + 2, '$$')
-                i = close + 2
-        elif ch == '$' and i + 1 < n and md[i + 1] not in _ASCII_WS:
-            close = _formula_close(md, i + 1, display=False)
-            if close is None:
-                i += 1
-            else:
-                yield FormulaSpan(i, close + 1, '$')
-                i = close + 1
-        else:
-            i += 1
-
-
-def _formula_close(md: str, i: int, *, display: bool) -> int | None:
-    """The offset of the delimiter that closes a formula whose text starts at ``i``; None when none does."""
-    n = len(md)
-    while i < n:
-        ch = md[i]
-        if ch == '\\':
-            i += 2
-        elif display and md.startswith('$$', i):
-            return i
-        elif not display and ch == '\n':
-            return None
-        elif not display and ch == '$':
-            return i if md[i - 1] not in _ASCII_WS else None
-        else:
-            i += 1
-    return None
+    """Escape pipes and flatten to one line — a GFM row cannot span lines."""
+    return flat(text).replace('|', '\\|')
 
 
 def text_carrier(text: str | None) -> ET.Element:
