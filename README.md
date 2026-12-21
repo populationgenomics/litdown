@@ -74,6 +74,15 @@ latex = mml_to_tex(math_element)      # MathML Element → LaTeX
 fragment = render_mathml(math_element, display=True)  # → "$$...$$"
 ```
 
+A MathML character the converter has no LaTeX for is written as printed
+(`\text{®}`), never dropped. `kept_as_printed(math_element)` lists each such
+character with the path of its token element, for a caller to store beside
+the formula. `unaccounted_tokens(math_element, latex)` checks any LaTeX for the
+formula, without a model: it returns the token characters the LaTeX does not
+account for, by the converter's tables or as printed. A repair of a
+kept-as-printed character is a new table entry, and passes when
+`unaccounted_tokens` returns nothing for the converter's new output.
+
 ## What's in the package
 
 ```text

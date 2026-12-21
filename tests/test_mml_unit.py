@@ -25,7 +25,7 @@ from pathlib import Path
 
 from defusedxml.ElementTree import fromstring as defused_fromstring
 
-from litdown.mathml import mml_to_tex, render_mathml
+from litdown.mathml import TokenChar, kept_as_printed, mml_to_tex, render_mathml, unaccounted_tokens
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -560,6 +560,40 @@ class HandWrittenFencesPercentAndBoldSymbols(unittest.TestCase):
 
     def test_italic_greek_letter_is_unchanged(self):
         self.assertEqual(tex('<mi mathvariant="italic">θ</mi>'), r'\theta')
+
+
+class HandWrittenKeptAsPrinted(unittest.TestCase):
+    """A character with no LaTeX mapping is written as printed and reported; the token check."""
+
+    def test_unmapped_operator_is_written_as_printed(self):
+        self.assertEqual(tex('<mi>a</mi><mo>⊸</mo><mi>b</mi>'), r'a\text{⊸}b')
+
+    def test_unmapped_character_in_an_accent_position_is_written_as_printed(self):
+        self.assertEqual(tex('<mover accent="true"><mi>p</mi><mo>®</mo></mover>'), r'\overset{\text{®}}{p}')
+
+    def test_unmapped_character_in_mtext_is_written_as_printed(self):
+        self.assertEqual(tex('<mtext>a ✓ b</mtext>'), r'\text{a ✓ b}')
+
+    def test_kept_as_printed_names_the_character_and_its_token(self):
+        self.assertEqual(
+            kept_as_printed(parse('<mover accent="true"><mi>p</mi><mo>®</mo></mover>')),
+            [TokenChar('®', 'math/mover[1]/mo[2]')],
+        )
+
+    def test_kept_as_printed_is_empty_for_a_mapped_accent(self):
+        self.assertEqual(kept_as_printed(parse('<mover accent="true"><mi>x</mi><mo>¯</mo></mover>')), [])
+
+    def test_check_passes_on_a_mapped_formula(self):
+        math = parse('<msup><mi>x</mi><mi>α</mi></msup><mo>⩽</mo><mi>sin</mi><mn>2</mn>')
+        self.assertEqual(unaccounted_tokens(math, r'x^{\alpha}\leqslant\sin 2'), [])
+
+    def test_check_passes_on_a_character_kept_as_printed(self):
+        math = parse('<mover accent="true"><mi>p</mi><mo>®</mo></mover>')
+        self.assertEqual(unaccounted_tokens(math, r'\overset{\text{®}}{p}'), [])
+
+    def test_check_fails_on_a_dropped_token(self):
+        math = parse('<mover accent="true"><mi>p</mi><mo>®</mo></mover>')
+        self.assertEqual(unaccounted_tokens(math, r'\overset{\text{}}{p}'), [TokenChar('®', 'math/mover[1]/mo[2]')])
 
 
 class HandWrittenMathvariant(unittest.TestCase):

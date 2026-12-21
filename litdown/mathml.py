@@ -1,15 +1,19 @@
 """MathML → LaTeX converter.
 
 Public API:
-    mml_to_tex(elem)         — convert a MathML Element to a LaTeX string
-    render_mathml(elem, ...) — wrap in $…$ or $$…$$
+    mml_to_tex(elem)                — convert a MathML Element to a LaTeX string
+    render_mathml(elem, ...)        — wrap in $…$ or $$…$$
+    kept_as_printed(elem)           — the characters with no LaTeX mapping, written as printed
+    unaccounted_tokens(elem, latex) — the token characters a LaTeX string does not account for
 """
 
 from __future__ import annotations
 
+import collections
 import re as _re
 import xml.etree.ElementTree as ET
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
+from typing import NamedTuple
 
 # ---------------------------------------------------------------------------
 # Lookup tables
@@ -383,6 +387,14 @@ _ACCENTS = {
     '˘': r'\breve',
     '˚': r'\mathring',
     'ˇ': r'\check',
+    '\u23de': r'\overbrace',  # TOP CURLY BRACKET
+}
+
+# munder marks: the under-element text → LaTeX command applied to the base.
+_UNDER_MARKS = {
+    '\u23df': r'\underbrace',  # BOTTOM CURLY BRACKET
+    '_': r'\underline',
+    '\u0332': r'\underline',  # COMBINING LOW LINE
 }
 
 # Extensible arrows: base LaTeX command → \x...arrow (amsmath).
@@ -612,31 +624,32 @@ _TEXT_ESCAPES_MATH = {
 }
 
 
+# TeX specials inside \text{}: char → its escaped form.
+_TEXT_SPECIALS = {
+    '\\': r'\textbackslash{}',
+    '{': r'\{',
+    '}': r'\}',
+    '_': r'\_',
+    '^': r'\^{}',
+    '#': r'\#',
+    '$': r'\$',
+}
+
+
 def _build_text(raw: str) -> str:
     r"""Convert a raw string into safe LaTeX for use inside a math expression.
 
-    ASCII 'special' chars (_, ^, {, }) are escaped for text mode.
-    Non-ASCII chars that have known LaTeX equivalents are emitted as math-mode
-    fragments; Greek / other mapped chars are likewise substituted.
-    Everything else is enclosed in \text{…}.
+    A char the tables map is written as its LaTeX, outside any text group.
+    Everything else is enclosed in \text{…}, the TeX specials of
+    :data:`_TEXT_SPECIALS` escaped: ASCII as it is, and a non-ASCII char with no
+    mapping as printed (:func:`kept_as_printed` names it), never dropped.
     """
     parts: list[str] = []
     buf: list[str] = []
 
     def flush() -> None:
         if buf:
-            # Escape LaTeX text-mode specials before wrapping in \text{}
-            s = ''.join(buf)
-            s = (
-                s.replace('\\', r'\textbackslash{}')
-                .replace('{', r'\{')
-                .replace('}', r'\}')
-                .replace('_', r'\_')
-                .replace('^', r'\^{}')
-                .replace('#', r'\#')
-                .replace('$', r'\$')
-            )
-            parts.append(r'\text{' + s + '}')
+            parts.append(r'\text{' + ''.join(_TEXT_SPECIALS.get(c, c) for c in buf) + '}')
             buf.clear()
 
     for ch in raw:
@@ -649,10 +662,8 @@ def _build_text(raw: str) -> str:
         elif ch in _MO:
             flush()
             parts.append(_MO[ch])
-        elif ord(ch) <= 127:
+        else:
             buf.append(ch)
-        # else: skip non-ASCII chars not in any map — passing them through
-        # raw would trigger pdflatex encoding errors.
 
     flush()
     return ''.join(parts) if parts else r'\text{}'
@@ -924,12 +935,9 @@ def mml_to_tex(elem: ET.Element) -> str:  # noqa: C901, PLR0911, PLR0912, PLR091
         base_tex = mml_to_tex(kids[0])
         under_unicode = ''.join(kids[1].itertext()).strip()
         under_tex = mml_to_tex(kids[1])
-        # Bottom curly bracket → \underbrace
-        if under_unicode == '\u23df':
-            return r'\underbrace{' + base_tex + '}'
-        # Underscore / combining low line used as underline decoration
-        if under_unicode in ('_', '\u0332'):
-            return r'\underline{' + base_tex + '}'
+        mark = _UNDER_MARKS.get(under_unicode)
+        if mark:
+            return mark + '{' + base_tex + '}'
         if base_tex in _LIMIT_OPS:
             return base_tex + '_' + _brace(under_tex)
         xarrow = _XARROWS.get(base_tex)
@@ -945,9 +953,6 @@ def mml_to_tex(elem: ET.Element) -> str:  # noqa: C901, PLR0911, PLR0912, PLR091
         # then the converted form, so that e.g. → matches \vec via either path.
         over_unicode = ''.join(kids[1].itertext()).strip()
         over_tex = mml_to_tex(kids[1])
-        # Top curly bracket → \overbrace
-        if over_unicode == '\u23de':
-            return r'\overbrace{' + base_tex + '}'
         acc = _ACCENTS.get(over_unicode) or _ACCENTS.get(over_tex)
         if acc:
             return acc + '{' + base_tex + '}'
@@ -1115,3 +1120,196 @@ def render_mathml(elem: ET.Element, display: bool = False) -> str:
     if not latex:
         return ''
     return '$$\n' + latex + '\n$$' if display else '$' + latex + '$'
+
+
+# ---------------------------------------------------------------------------
+# Characters kept as printed, and the token check
+# ---------------------------------------------------------------------------
+
+
+class TokenChar(NamedTuple):
+    """One character of a MathML token element (mi, mn, mo, mtext, ms).
+
+    ``path`` locates the token from the ``<math>`` root: each step is an
+    element's local name and its 1-based position among its parent's element
+    children, so ``math/mover[1]/mo[2]`` is the over-script of the first child.
+    """
+
+    char: str
+    path: str
+
+
+# Elements mml_to_tex renders through their children; any other non-token
+# element falls through to its raw text.
+_CONTAINER_TAGS = frozenset({
+    'math', 'mrow', 'mstyle', 'merror', 'mpadded', 'mtd', 'mtr', 'semantics', 'mphantom', 'menclose',
+    'maction', 'mfrac', 'msqrt', 'mroot', 'msup', 'msub', 'msubsup', 'munder', 'mover', 'munderover',
+    'mmultiscripts', 'mfenced', 'mlabeledtr', 'mtable',
+})  # fmt: skip
+_SILENT_TAGS = frozenset({'mglyph', 'mspace', 'mprescripts', 'none'})
+
+
+def _rendered_children(elem: ET.Element, tag: str) -> list[tuple[int, ET.Element]]:
+    """The 1-based positions and children of ``elem`` that mml_to_tex renders."""
+    kids = list(enumerate(elem, 1))
+    if tag == 'semantics':
+        pres = [(i, c) for i, c in kids if _mml_tag(c) not in ('annotation', 'annotation-xml')]
+        return pres or kids[:1]
+    if tag == 'maction':
+        return kids[:1]
+    if tag == 'mlabeledtr':
+        return [(i, c) for i, c in kids if _mml_tag(c) == 'mtd'][1:]
+    if tag == 'mtable':
+        return [(i, c) for i, c in kids if _mml_tag(c) in ('mtr', 'mlabeledtr')]
+    if tag == 'mtr':
+        return [(i, c) for i, c in kids if _mml_tag(c) == 'mtd']
+    return kids
+
+
+def _is_mark(elem: ET.Element, tag: str) -> bool:
+    """Whether an mover/munder's script is drawn as an accent or brace command over its base."""
+    kids = list(elem)
+    if len(kids) != 2:
+        return False
+    script = ''.join(kids[1].itertext()).strip()
+    if tag == 'munder':
+        return script in _UNDER_MARKS
+    return script in _ACCENTS or mml_to_tex(kids[1]) in _ACCENTS
+
+
+def _token_runs(elem: ET.Element, path: str, mark: bool = False) -> Iterator[tuple[str, str, str]]:
+    """Yield ``(path, text, how)`` for each run of token text mml_to_tex renders, in document order.
+
+    ``how`` is ``'token'`` for a token element's text (looked up in the
+    tables), ``'mark'`` for a script drawn as an accent command, and ``'raw'``
+    for the text of an element mml_to_tex writes out unconverted.
+    """
+    tag = _mml_tag(elem)
+    if tag in ('mi', 'mn', 'mo', 'mtext', 'ms'):
+        text = ''.join(elem.itertext())
+        if tag in ('mi', 'mn', 'mo'):
+            text = text.strip()
+        if text:
+            yield path, text, 'mark' if mark else 'token'
+            return
+    elif tag in _SILENT_TAGS:
+        return
+    elif tag not in _CONTAINER_TAGS:
+        yield path, ''.join(elem.itertext()), 'raw'
+        return
+    script_is_mark = tag in ('mover', 'munder') and _is_mark(elem, tag)
+    for i, child in _rendered_children(elem, tag):
+        child_path = f'{path}/{_mml_tag(child)}[{i}]'
+        yield from _token_runs(child, child_path, mark or (script_is_mark and i == 2))
+
+
+def _is_mapped(ch: str) -> bool:
+    return ch in _TEXT_ESCAPES_MATH or ch in _LETTERS or ch in _MO
+
+
+def kept_as_printed(math: ET.Element) -> list[TokenChar]:
+    r"""List the characters mml_to_tex writes as printed because no table maps them.
+
+    Each is a non-ASCII character of a token element that the converter's
+    tables have no LaTeX for; mml_to_tex writes it into the LaTeX as itself
+    (inside ``\text{}`` in math), in document order. An empty list means every
+    non-ASCII character was mapped. The result depends only on ``math`` and the
+    tables, so a caller can store it beside the formula and recompute it.
+    """
+    kept: list[TokenChar] = []
+    for path, text, how in _token_runs(math, _mml_tag(math)):
+        if how == 'mark' or (how == 'token' and (text in _MO or text in _LETTERS)):
+            continue
+        kept.extend(TokenChar(ch, path) for ch in text if ord(ch) > 127 and (how == 'raw' or not _is_mapped(ch)))
+    return kept
+
+
+# Commands that wrap or size a symbol without being one.
+_WRAPPER_COMMANDS = frozenset({r'\text', r'\operatorname', r'\left', r'\right'}) | {
+    cmd for cmd in _MATHVARIANT.values() if cmd
+}
+_MATRIX_FENCES = {env: fences for fences, env in _MATRIX_ENV.items()}
+_LATEX_TOKEN = _re.compile(
+    r'\\begin\{array\}\{[^}]*\}|\\(begin|end)\{(\w+)\}|\\genfrac\{\}\{\}\{[^}]*\}\{\}|\\[A-Za-z]+|\\.|\s|[{}]|.',
+    _re.DOTALL,
+)
+
+
+def _symbols(latex: str) -> list[str]:
+    r"""The symbol tokens of a LaTeX string: commands, escapes and characters, without grouping or wrappers.
+
+    A matrix environment's ``\begin`` and ``\end`` stand for its fences.
+    """
+    symbols: list[str] = []
+    for m in _LATEX_TOKEN.finditer(latex):
+        piece = m.group(0)
+        if m.group(1):
+            fences = _MATRIX_FENCES.get(m.group(2))
+            if fences:
+                fence = fences[0] if m.group(1) == 'begin' else fences[1]
+                symbols.extend(_symbols(_MO.get(fence, fence)))
+        elif (
+            piece.isspace()
+            or piece in ('{', '}')
+            or piece in _WRAPPER_COMMANDS
+            or piece.startswith((r'\begin', r'\genfrac'))
+        ):
+            continue
+        else:
+            symbols.append(piece)
+    return symbols
+
+
+def _renderings(ch: str) -> list[collections.Counter[str]]:
+    """The symbol counts each accepted form of ``ch`` takes: its table LaTeX, then ``ch`` as printed."""
+    forms = [
+        table[ch]
+        for table in (_MO, _LETTERS, _TEXT_ESCAPES_MATH, _ACCENTS, _UNDER_MARKS, _TEXT_SPECIALS)
+        if ch in table
+    ]
+    forms.append(ch)
+    out: list[collections.Counter[str]] = []
+    for form in forms:
+        symbols = _symbols(form)
+        # A form with no symbols accounts for ch only when a table maps ch to nothing (U+2061).
+        if (symbols or form == '') and collections.Counter(symbols) not in out:
+            out.append(collections.Counter(symbols))
+    return out
+
+
+def unaccounted_tokens(math: ET.Element, latex: str) -> list[TokenChar]:
+    r"""Check that ``latex`` accounts for every token character of ``math``.
+
+    Each non-whitespace character of a rendered mi, mn, mo, mtext or ms is
+    accounted for by one symbol of ``latex`` (the bare LaTeX, no ``$``): the
+    LaTeX the converter's tables give it, or the character as printed. A
+    token the tables map whole (``sin`` → ``\sin``) may be accounted for
+    whole. Symbols are matched as a multiset, each used once, characters with
+    fewer accepted forms first; position, order and font are not checked.
+    No model, no network: the result depends only on the two inputs and the
+    tables.
+
+    Args:
+        math: The MathML ``<math>`` element (or any subtree of one).
+        latex: The candidate LaTeX for it.
+
+    Returns:
+        The characters no symbol accounts for, in document order; empty when
+        every one is accounted for.
+    """
+    units: list[tuple[list[TokenChar], list[collections.Counter[str]]]] = []
+    for path, text, _ in _token_runs(math, _mml_tag(math)):
+        if len(text) > 1 and text in _LETTERS:
+            whole = collections.Counter(_symbols(_LETTERS[text]))
+            units.append(([TokenChar(ch, path) for ch in text], [whole, collections.Counter(text)]))
+            continue
+        units.extend(([TokenChar(ch, path)], _renderings(ch)) for ch in text if not ch.isspace())
+    available = collections.Counter(_symbols(latex))
+    missing: set[int] = set()
+    for i in sorted(range(len(units)), key=lambda i: len(units[i][1])):
+        form = next((f for f in units[i][1] if f <= available), None)
+        if form is None:
+            missing.add(i)
+        else:
+            available -= form
+    return [tc for i, (chars, _) in enumerate(units) if i in missing for tc in chars]

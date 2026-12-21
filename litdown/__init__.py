@@ -27,7 +27,7 @@ from litdown import common, elsevier, jats
 
 # Re-exported as the package's public API (see __all__): callers use
 # `from litdown import mml_to_tex, render_mathml`.
-from litdown.mathml import mml_to_tex, render_mathml
+from litdown.mathml import TokenChar, kept_as_printed, mml_to_tex, render_mathml, unaccounted_tokens
 
 try:
     __version__ = importlib.metadata.version('litdown')
@@ -36,7 +36,15 @@ except importlib.metadata.PackageNotFoundError:
     # source tree without an editable install.
     __version__ = '0.0.0+unknown'
 
-__all__ = ['__version__', 'convert', 'mml_to_tex', 'render_mathml']
+__all__ = [
+    'TokenChar',
+    '__version__',
+    'convert',
+    'kept_as_printed',
+    'mml_to_tex',
+    'render_mathml',
+    'unaccounted_tokens',
+]
 
 
 def convert(source: str | pathlib.Path | bytes | IO[bytes]) -> str:
