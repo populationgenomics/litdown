@@ -596,6 +596,86 @@ class HandWrittenKeptAsPrinted(unittest.TestCase):
         self.assertEqual(unaccounted_tokens(math, r'\overset{\text{}}{p}'), [TokenChar('®', 'math/mover[1]/mo[2]')])
 
 
+class HandWrittenSymbolsOnceKeptAsPrinted(unittest.TestCase):
+    """Symbols found as printed in stored articles' formulas: each now has its LaTeX, and the check accounts for it."""
+
+    def test_operator_or_relation_between_operands(self):
+        for symbol, expected in [
+            ('\u2010', 'a-b'),
+            ('\u2013', r'a\text{--}b'),
+            ('\u2014', r'a\text{---}b'),
+            ('\u220a', r'a\in{}b'),
+            ('\u2215', 'a/b'),
+            ('\u2219', r'a\bullet{}b'),
+            ('\u2022', r'a\bullet{}b'),
+            ('\u2245', r'a\cong{}b'),
+            ('\u2273', r'a\gtrsim{}b'),
+            ('\u2299', r'a\odot{}b'),
+            ('\u22c6', r'a\star{}b'),
+            ('\u21c9', r'a\rightrightarrows{}b'),
+            ('\u21cc', r'a\rightleftharpoons{}b'),
+            ('\u27f6', r'a\longrightarrow{}b'),
+            ('\uff1c', 'a<b'),
+            ('\uff1e', 'a>b'),
+        ]:
+            with self.subTest(symbol=symbol):
+                math = parse(f'<mi>a</mi><mo>{symbol}</mo><mi>b</mi>')
+                self.assertEqual(mml_to_tex(math).strip(), expected)
+                self.assertEqual(unaccounted_tokens(math, expected), [])
+                self.assertEqual(kept_as_printed(math), [])
+
+    def test_quantifier_before_its_variable(self):
+        math = parse('<mo>\u2203</mo><mi>w</mi>')
+        self.assertEqual(mml_to_tex(math).strip(), r'\exists{}w')
+        self.assertEqual(unaccounted_tokens(math, r'\exists{}w'), [])
+
+    def test_increment_as_the_base_of_a_subscript(self):
+        math = parse('<msub><mo>\u2206</mo><mi>i</mi></msub>')
+        self.assertEqual(mml_to_tex(math).strip(), r'\Delta_i')
+        self.assertEqual(unaccounted_tokens(math, r'\Delta_i'), [])
+
+    def test_white_star_as_a_superscript(self):
+        math = parse('<msup><mi>g</mi><mo>\u2606</mo></msup>')
+        self.assertEqual(mml_to_tex(math).strip(), r'g^{\star}')
+        self.assertEqual(unaccounted_tokens(math, r'g^{\star}'), [])
+
+    def test_frown_over_a_base(self):
+        math = parse('<mover accent="true"><mi>R</mi><mo>\u2322</mo></mover>')
+        self.assertEqual(mml_to_tex(math).strip(), r'\overset{\frown}{R}')
+        self.assertEqual(unaccounted_tokens(math, r'\overset{\frown}{R}'), [])
+
+    def test_sharp_as_an_identifier(self):
+        math = parse('<mi mathvariant="normal">\u266f</mi>')
+        self.assertEqual(mml_to_tex(math).strip(), r'\sharp')
+        self.assertEqual(unaccounted_tokens(math, r'\sharp'), [])
+
+    def test_circled_plus_alone_and_with_a_limit(self):
+        alone = parse('<mo>\u2a01</mo>')
+        self.assertEqual(mml_to_tex(alone).strip(), r'\bigoplus')
+        self.assertEqual(unaccounted_tokens(alone, r'\bigoplus'), [])
+        limited = parse('<munder><mo>\u2a01</mo><mi>x</mi></munder>')
+        self.assertEqual(mml_to_tex(limited).strip(), r'\bigoplus_x')
+        self.assertEqual(unaccounted_tokens(limited, r'\bigoplus_x'), [])
+
+    def test_subscript_digit_after_a_letter(self):
+        for digit, expected in [('\u2081', r'\beta{}_{1}'), ('\u2082', r'\beta{}_{2}')]:
+            with self.subTest(digit=digit):
+                math = parse(f'<mi>\u03b2</mi><mo>{digit}</mo>')
+                self.assertEqual(mml_to_tex(math).strip(), expected)
+                self.assertEqual(unaccounted_tokens(math, expected), [])
+
+    def test_cjk_angle_brackets_around_an_operand(self):
+        math = parse('<mo>\u3008</mo><mi>I</mi><mo>\u3009</mo>')
+        self.assertEqual(mml_to_tex(math).strip(), r'\langle{}I\rangle')
+        self.assertEqual(unaccounted_tokens(math, r'\langle{}I\rangle'), [])
+
+    def test_vertical_curly_bracket_under_a_base(self):
+        math = parse('<munder accentunder="true"><mfrac><mi>a</mi><mi>b</mi></mfrac><mo>\ufe38</mo></munder>')
+        self.assertEqual(mml_to_tex(math).strip(), r'\underbrace{\frac{a}{b}}')
+        self.assertEqual(unaccounted_tokens(math, r'\underbrace{\frac{a}{b}}'), [])
+        self.assertEqual(kept_as_printed(math), [])
+
+
 class HandWrittenMathvariant(unittest.TestCase):
     """mathvariant attribute on mi / mn."""
 

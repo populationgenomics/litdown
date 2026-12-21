@@ -65,6 +65,32 @@ _MO = {
     '↛': r'\nrightarrow',
     '≃': r'\simeq',
     '∝': r'\propto',
+    '\u2010': '-',  # HYPHEN: a minus between operands
+    '\u2013': r'\text{--}',  # EN DASH
+    '\u2014': r'\text{---}',  # EM DASH
+    '\u2206': r'\Delta',  # INCREMENT
+    '\u220a': r'\in',  # SMALL ELEMENT OF
+    '\u2203': r'\exists',
+    '\u2215': '/',  # DIVISION SLASH
+    '\u2219': r'\bullet',  # BULLET OPERATOR
+    '\u2022': r'\bullet',
+    '\u2245': r'\cong',
+    '\u2273': r'\gtrsim',
+    '\u2299': r'\odot',  # CIRCLED DOT OPERATOR
+    '\u22c6': r'\star',  # STAR OPERATOR
+    '\u2606': r'\star',  # WHITE STAR
+    '\u2322': r'\frown',
+    '\u266f': r'\sharp',
+    '\u2a01': r'\bigoplus',  # N-ARY CIRCLED PLUS SIGN
+    '\u21c9': r'\rightrightarrows',  # RIGHTWARDS PAIRED ARROWS
+    '\u21cc': r'\rightleftharpoons',
+    '\u27f6': r'\longrightarrow',
+    '\u2081': r'{}_{1}',  # SUBSCRIPT ONE
+    '\u2082': r'{}_{2}',  # SUBSCRIPT TWO
+    '\uff1c': '<',  # FULLWIDTH LESS-THAN SIGN
+    '\uff1e': '>',  # FULLWIDTH GREATER-THAN SIGN
+    '\u3008': r'\langle',  # LEFT ANGLE BRACKET
+    '\u3009': r'\rangle',
     # Set / logic
     '∈': r'\in',
     '∉': r'\notin',
@@ -395,6 +421,7 @@ _ACCENTS = {
 # munder marks: the under-element text → LaTeX command applied to the base.
 _UNDER_MARKS = {
     '\u23df': r'\underbrace',  # BOTTOM CURLY BRACKET
+    '\ufe38': r'\underbrace',  # PRESENTATION FORM FOR VERTICAL RIGHT CURLY BRACKET, set under a base
     '_': r'\underline',
     '\u0332': r'\underline',  # COMBINING LOW LINE
 }
