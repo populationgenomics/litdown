@@ -665,10 +665,16 @@ _TEXT_SPECIALS = {
 }
 
 
-def _build_text(raw: str) -> str:
+_TEXT_DASHES = {'\u2013': '--', '\u2014': '---'}
+
+
+def _build_text(raw: str, *, prose: bool = False) -> str:
     r"""Convert a raw string into safe LaTeX for use inside a math expression.
 
     A char the tables map is written as its LaTeX, outside any text group.
+    With ``prose`` (an mtext), a hyphen (ASCII or U+2010) with a letter on both
+    sides stays in the text as ``-``, and an en or em dash stays there as
+    ``--`` or ``---``.
     Everything else is enclosed in \text{…}, the TeX specials of
     :data:`_TEXT_SPECIALS` escaped: ASCII as it is, and a non-ASCII char with no
     mapping as printed (:func:`kept_as_printed` names it), never dropped.
@@ -681,8 +687,12 @@ def _build_text(raw: str) -> str:
             parts.append(r'\text{' + ''.join(_TEXT_SPECIALS.get(c, c) for c in buf) + '}')
             buf.clear()
 
-    for ch in raw:
-        if ch in _TEXT_ESCAPES_MATH:
+    for i, ch in enumerate(raw):
+        if prose and ch in _TEXT_DASHES:
+            buf.append(_TEXT_DASHES[ch])
+        elif prose and ch in '-\u2010' and 0 < i < len(raw) - 1 and raw[i - 1].isalpha() and raw[i + 1].isalpha():
+            buf.append('-')
+        elif ch in _TEXT_ESCAPES_MATH:
             flush()
             parts.append(_TEXT_ESCAPES_MATH[ch])
         elif ch in _LETTERS:
@@ -799,7 +809,7 @@ def mml_to_tex(elem: ET.Element) -> str:  # noqa: C901, PLR0911, PLR0912, PLR091
         return tex
 
     if tag == 'mtext':
-        return _build_text(''.join(elem.itertext()))
+        return _build_text(''.join(elem.itertext()), prose=True)
 
     if tag == 'mspace':
         if elem.get('linebreak') in ('newline', 'indentingnewline'):

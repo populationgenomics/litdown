@@ -165,6 +165,18 @@ class HandWrittenTokens(unittest.TestCase):
         self.assertIn(r'\alpha', result)
         self.assertIn(r'\beta', result)
 
+    def test_mtext_ascii_hyphen_between_letters_stays_in_the_text(self):
+        self.assertEqual(tex('<mtext>well-known</mtext>'), r'\text{well-known}')
+
+    def test_mtext_unicode_hyphen_between_letters_stays_in_the_text(self):
+        self.assertEqual(tex('<mtext>non\u2010coding</mtext>'), r'\text{non-coding}')
+
+    def test_mtext_en_dash_between_digits_stays_in_the_text(self):
+        self.assertEqual(tex('<mtext>pages 3\u20135</mtext>'), r'\text{pages 3--5}')
+
+    def test_mo_hyphen_between_operands_is_a_minus(self):
+        self.assertEqual(tex('<mi>x</mi><mo>\u2010</mo><mn>1</mn>'), 'x-1')
+
     # --- mspace ---
 
     def test_mspace_thin(self):
