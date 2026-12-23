@@ -253,7 +253,7 @@ class _Renderer:
     def _math_inline(self, elem: ET.Element) -> str:
         math = elem if common.get_tag(elem) == 'math' else _find(elem, 'math')
         if math is not None:
-            out = mathml.render_mathml(math, display=False)
+            out = mathml.write_mathml(math, elem.get('id') or math.get('id'), display=False)
             if out:
                 return out
         # No MathML present — fall back to the altimg graphic as an image.
@@ -555,7 +555,7 @@ class _Renderer:
 
         math = _find(formula, 'math')
         if math is not None:
-            body = mathml.render_mathml(math, display=True)
+            body = mathml.write_mathml(math, formula.get('id') or math.get('id'), display=True)
             if body:
                 return f'{anchor}{body}{label_suffix}'
         href = formula.get('altimg', '') or (math.get('altimg', '') if math is not None else '')

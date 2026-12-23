@@ -6,7 +6,6 @@ Public entry points: :func:`render` for an ``<article>`` root and
 
 from __future__ import annotations
 
-import copy
 import re
 import textwrap
 import xml.etree.ElementTree as ET
@@ -98,7 +97,8 @@ def _extract_tex(tex_math_el: ET.Element) -> str:
     m = re.search(r'\\begin\{document\}(.*?)\\end\{document\}', text, re.DOTALL)
     if m:
         text = m.group(1)
-    text = text.strip()
+    # Some publishers' templates open the document body with ``}{}`` before the delimited math.
+    text = re.sub(r'^[{}]+(?=\$)', '', text.strip())
     if text.startswith('$$') and text.endswith('$$'):
         text = text[2:-2].strip()
     elif text.startswith('$') and text.endswith('$'):
@@ -110,24 +110,32 @@ def _extract_tex(tex_math_el: ET.Element) -> str:
 _BARE_MATH_TAGS = frozenset({'math', 'tex-math', 'alternatives'})
 
 
-def _bare_math_md(el: ET.Element) -> str:
-    """Render a bare <math>, <tex-math> or <alternatives> in running text as inline math.
+def _bare_math_source(el: ET.Element) -> ET.Element | None:
+    """The <math> or <tex-math> a bare <math>, <tex-math> or <alternatives> is written from.
 
-    An <alternatives> yields one alternative — its <tex-math>, else its
-    <math> (namespaced or not), else :func:`_formula_body`'s graphic, else
-    the first alternative that renders as inline text — never every
-    alternative in turn.
+    An <alternatives> is written from its <tex-math> child, else its <math>
+    child (namespaced or not); None when it has neither child.
     """
-    tag = common.get_tag(el)
-    if tag == 'math':
-        return mathml.render_mathml(el, display=False)
-    if tag == 'tex-math':
-        return f'${_extract_tex(el)}$'
+    if common.get_tag(el) in ('math', 'tex-math'):
+        return el
     for math_tag in ('tex-math', 'math'):
         math = next((alt for alt in el if common.get_tag(alt) == math_tag), None)
         if math is not None:
-            return _bare_math_md(math)
-    return _formula_body(el, display=False) or next((md for alt in el if (md := inline_to_md(alt).strip())), '')
+            return math
+    return None
+
+
+def _bare_math_md(el: ET.Element) -> str:
+    """Render a bare <math>, <tex-math> or <alternatives> in running text as inline math.
+
+    An <alternatives> yields one alternative — the one :func:`_bare_math_source`
+    picks, else :func:`_formula_body`'s, else the first alternative that
+    renders as inline text — never every alternative in turn.
+    """
+    source = _bare_math_source(el)
+    if source is None:
+        return _formula_body(el, display=False) or next((md for alt in el if (md := inline_to_md(alt).strip())), '')
+    return _formula_md(source, el.get('id') or source.get('id'), display=False)
 
 
 def _heading(level: int, text: str) -> str:
@@ -165,19 +173,20 @@ def _xref_md(xref: ET.Element, inner: str, *, in_sup: bool) -> str:
     return inner
 
 
-def inline_to_md(elem: ET.Element | None) -> str:
+def inline_to_md(elem: ET.Element | None, replace: Mapping[ET.Element, str] | None = None) -> str:
     """Render an element's mixed content as inline Markdown.
 
     Output is always a single line: PMC OA JATS is pretty-printed, and
     every markdown construct this feeds (heading, list item, table row,
     caption line) is line-terminated. See :func:`common.norm_ws`. An
     emphasis run is written as Markdown or HTML by
-    :func:`common.resolve_emphasis`.
+    :func:`common.resolve_emphasis`. A descendant in ``replace`` is written
+    as its text there, then its tail.
     """
-    return common.resolve_emphasis(_inline_md_raw(elem))
+    return common.resolve_emphasis(_inline_md_raw(elem, replace))
 
 
-def _inline_md_raw(elem: ET.Element | None) -> str:
+def _inline_md_raw(elem: ET.Element | None, replace: Mapping[ET.Element, str] | None = None) -> str:
     """:func:`inline_to_md` with each emphasis run still between :func:`common.inline_wrap`'s sentinels."""
     if elem is None:
         return ''
@@ -189,48 +198,52 @@ def _inline_md_raw(elem: ET.Element | None) -> str:
 
     for child in elem:
         tag = common.get_tag(child)
-        inner = _inline_md_raw(child)
-
-        # Shared inline typographic leaves (italic/bold/sup/sub/underline/
-        # monospace/strike). JATS tag names line up 1:1 with the canonical
-        # keys, so no remapping is needed. monospace → backtick code span
-        # doubles as the markdown convention for variable names, paths, etc.
-        wrapped = common.inline_wrap(tag, inner)
-        if wrapped is not None:
-            buf.append(wrapped)
-        elif tag == 'break':
-            buf.append('<br>')
-        elif tag in ('sc', 'overline', 'roman', 'sans-serif', 'ruby'):
-            # These are font-family / typographic hints with no markdown
-            # equivalent worth emitting (sc = small caps, overline = bar
-            # above, etc.). Preserve the text content; drop the styling.
-            buf.append(inner)
-        elif tag == 'xref':
-            buf.append(_xref_md(child, inner, in_sup=own_tag == 'sup'))
-        elif tag == 'institution-id':
-            # A funder's registry identifier beside its name: an id, not text, and flush against the name.
-            pass
-        elif tag == 'ext-link':
-            href = common.xlink_href(child)
-            link_type = child.get('ext-link-type', '')
-            if href.startswith(('http://', 'https://', 'ftp://')):
-                buf.append(f'[{inner or href}]({href})')
-            elif href and link_type in _EXT_LINK_RESOLVERS:
-                # Accession number — resolve via the per-database URL
-                # template. PMC encodes "pmc:entrez-protein" / "pdb" /
-                # "uniprot" / etc. with the bare accession in xlink:href.
-                resolved = _EXT_LINK_RESOLVERS[link_type].format(href)
-                buf.append(f'[{inner or href}]({resolved})')
-            else:
-                buf.append(inner or href)
+        if replace is not None and child in replace:
+            buf.append(replace[child])
+        # A formula or graphic renders from the element itself; its inner Markdown only as a fallback.
         elif tag == 'inline-formula':
-            buf.append(_render_inline_formula(child) or inner)
+            buf.append(_render_inline_formula(child) or _inline_md_raw(child, replace))
         elif tag in ('inline-graphic', 'graphic', 'media'):
             buf.append(common.norm_ws(_render_graphic(child, 0).replace('\n', ' ')))
         elif tag in _BARE_MATH_TAGS:
             buf.append(_bare_math_md(child))
         else:
-            buf.append(inner)
+            inner = _inline_md_raw(child, replace)
+
+            # Shared inline typographic leaves (italic/bold/sup/sub/underline/
+            # monospace/strike). JATS tag names line up 1:1 with the canonical
+            # keys, so no remapping is needed. monospace → backtick code span
+            # doubles as the markdown convention for variable names, paths, etc.
+            wrapped = common.inline_wrap(tag, inner)
+            if wrapped is not None:
+                buf.append(wrapped)
+            elif tag == 'break':
+                buf.append('<br>')
+            elif tag in ('sc', 'overline', 'roman', 'sans-serif', 'ruby'):
+                # These are font-family / typographic hints with no markdown
+                # equivalent worth emitting (sc = small caps, overline = bar
+                # above, etc.). Preserve the text content; drop the styling.
+                buf.append(inner)
+            elif tag == 'xref':
+                buf.append(_xref_md(child, inner, in_sup=own_tag == 'sup'))
+            elif tag == 'institution-id':
+                # A funder's registry identifier beside its name: an id, not text, and flush against the name.
+                pass
+            elif tag == 'ext-link':
+                href = common.xlink_href(child)
+                link_type = child.get('ext-link-type', '')
+                if href.startswith(('http://', 'https://', 'ftp://')):
+                    buf.append(f'[{inner or href}]({href})')
+                elif href and link_type in _EXT_LINK_RESOLVERS:
+                    # Accession number — resolve via the per-database URL
+                    # template. PMC encodes "pmc:entrez-protein" / "pdb" /
+                    # "uniprot" / etc. with the bare accession in xlink:href.
+                    resolved = _EXT_LINK_RESOLVERS[link_type].format(href)
+                    buf.append(f'[{inner or href}]({resolved})')
+                else:
+                    buf.append(inner or href)
+            else:
+                buf.append(inner)
 
         if child.tail:
             buf.append(child.tail)
@@ -1316,6 +1329,23 @@ def render_list(lst: ET.Element, level: int = 2) -> str:
     return f'**{title}**\n\n{body}' if title and body else body
 
 
+def _formula_source(formula: ET.Element) -> ET.Element | None:
+    """The element a formula's LaTeX is written from: its first <tex-math> with a body, else its first MathML <math>."""
+    tm = formula.find('.//tex-math')
+    if tm is not None and _extract_tex(tm):
+        return tm
+    return formula.find(f'.//{{{common.MML_NS}}}math')
+
+
+def _formula_md(source: ET.Element, formula_id: str | None, display: bool) -> str:
+    """The Markdown of a formula written from its <tex-math> or MathML <math> ``source``; an inline one on one line."""
+    if common.get_tag(source) == 'tex-math':
+        tex = _extract_tex(source) if display else common.norm_ws(_extract_tex(source))
+        md = f'$${tex}$$' if display else f'${tex}$'
+        return mathml.write_formula(md, source, formula_id, 'tex-math', tex, ())
+    return mathml.write_mathml(source, formula_id, display)
+
+
 def _formula_body(formula: ET.Element, display: bool) -> str:
     """Render the body of a formula element (display or inline).
 
@@ -1330,14 +1360,9 @@ def _formula_body(formula: ET.Element, display: bool) -> str:
     All three may co-exist inside <alternatives>; descendant search
     picks up whichever is present.
     """
-    tm = formula.find('.//tex-math')
-    if tm is not None:
-        tex = _extract_tex(tm)
-        if tex:
-            return f'$${tex}$$' if display else f'${tex}$'
-    math = formula.find(f'.//{{{common.MML_NS}}}math')
-    if math is not None:
-        return mathml.render_mathml(math, display=display)
+    source = _formula_source(formula)
+    if source is not None:
+        return _formula_md(source, formula.get('id') or source.get('id'), display)
     g = formula.find('.//graphic')
     if g is None:
         g = formula.find('.//inline-graphic')
@@ -1521,7 +1546,7 @@ def render_fn_group(fn_group: ET.Element, level: int = 2) -> str:
     return '\n\n'.join(blocks)
 
 
-def _render_mixed_citation(ec: ET.Element) -> str:  # noqa: PLR0912
+def _render_mixed_citation(ec: ET.Element) -> str:
     """Render a <mixed-citation> as a single inline string.
 
     JATS <mixed-citation> is a free-form text container with optional
@@ -1532,56 +1557,34 @@ def _render_mixed_citation(ec: ET.Element) -> str:  # noqa: PLR0912
       PMIDs) would otherwise concatenate into a single unbroken digit
       run. They're re-emitted at the end as proper hyperlinks unless
       already present in the inline text.
-    * Flatten <person-group> in place. inline_to_md walks
+    * Flatten <person-group>. inline_to_md walks
       <name>/<surname> + <given-names> as bare text with no spacing
-      ("AdamZ.AdamskaI."), so we replace the element with a
+      ("AdamZ.AdamskaI."), so the element is written as a
       pre-formatted "Surname Initials, ..." string.
+
+    Both are replacements passed to inline_to_md; the tree is not changed,
+    so a formula in the citation is written from the document's own element.
     """
-    pruned = copy.deepcopy(ec)
-
-    # Strip <pub-id> descendants (rendered separately at the end).
-    for parent in list(pruned.iter()):
-        for child in list(parent):
-            if common.get_tag(child) == 'pub-id':
-                if child.tail:
-                    idx = list(parent).index(child)
-                    if idx == 0:
-                        parent.text = (parent.text or '') + child.tail
-                    else:
-                        prev = parent[idx - 1]
-                        prev.tail = (prev.tail or '') + child.tail
-                parent.remove(child)
-
-    # Replace <person-group> with a flattened "Author1, Author2, ..." text.
-    for parent in list(pruned.iter()):
-        for child in list(parent):
-            if common.get_tag(child) != 'person-group':
-                continue
+    replace: dict[ET.Element, str] = {}
+    for el in ec.iter():
+        tag = common.get_tag(el)
+        if tag == 'pub-id':
+            replace[el] = ''
+        elif tag == 'person-group':
             authors = []
-            for sub in child:
-                tag = common.get_tag(sub)
-                if tag == 'name':
+            for sub in el:
+                sub_tag = common.get_tag(sub)
+                if sub_tag == 'name':
                     sn = common.flat(sub.findtext('surname'))
                     gn = common.flat(sub.findtext('given-names'))
                     authors.append(f'{sn} {gn}'.strip())
-                elif tag in {'string-name', 'collab'}:
+                elif sub_tag in {'string-name', 'collab'}:
                     authors.append(common.flat_text(sub))
-                elif tag == 'etal':
+                elif sub_tag == 'etal':
                     authors.append('et al.')
-            joined = ', '.join(a for a in authors if a)
-            # Replace the child with a TEXT-only representation by rewriting
-            # parent.text/preceding-sibling.tail and removing the element.
-            idx = list(parent).index(child)
-            tail = child.tail or ''
-            replacement = (joined + tail) if joined else tail
-            if idx == 0:
-                parent.text = (parent.text or '') + replacement
-            else:
-                prev = parent[idx - 1]
-                prev.tail = (prev.tail or '') + replacement
-            parent.remove(child)
+            replace[el] = ', '.join(a for a in authors if a)
 
-    body = inline_to_md(pruned).strip()
+    body = inline_to_md(ec, replace).strip()
 
     id_parts = []
     for pid in ec.findall('.//pub-id'):
