@@ -74,6 +74,26 @@ latex = mml_to_tex(math_element)      # MathML Element → LaTeX
 fragment = render_mathml(math_element, display=True)  # → "$$...$$"
 ```
 
+A MathML character the converter has no LaTeX for is written as printed
+(`\text{®}`), never dropped. `kept_as_printed(math_element)` lists each such
+character with the path of its token element, or of the attribute that carries
+it (an `<mfenced>` fence or separator, an `<ms>` quote), for a caller to store
+beside the formula. `unaccounted_tokens(math_element, latex)` checks any LaTeX for the
+formula, without a model: it returns the token characters the LaTeX does not
+account for, by the converter's tables or as printed. A repair of a
+kept-as-printed character is a new table entry, and passes when
+`unaccounted_tokens` returns nothing for the converter's new output.
+
+`formula_statuses(source)` takes what `convert` takes and lists one status for each formula element a formula
+writer renders while `convert` runs (a `<math>` or a `<tex-math>`), in
+the order of those elements in the XML: its index in the list, its id attribute where the XML has one, the LaTeX as
+its formula writer wrote it, and whether it was written from MathML or the author's `<tex-math>`. A formula
+whose LaTeX holds a character kept as printed has status `failed`: the converter has no mapping for that character,
+so it cannot say the formula compiles. Every other formula is `ok`. Every formula `convert` writes has a status,
+because a formula cannot be written without its writer running. A formula rendered and then cut or dropped, such as a
+caption cut to its alt text, has one too, so the list can hold a formula the Markdown does not show in full, and never
+misses one it shows. An element rendered more than once has one status. Recording leaves the Markdown unchanged.
+
 ## What's in the package
 
 ```text
@@ -96,7 +116,7 @@ the regression suite re-runs the converter over them on every test run.
 pytest                                # full suite
 ```
 
-Seven test files:
+Eight test files:
 
 - `tests/test_mml_unit.py` — exhaustive per-element MathML cases.
 - `tests/test_jats_articles.py` — structural assertions over real PMC
@@ -123,6 +143,10 @@ Seven test files:
   nested list, a second paragraph or a definition list under a list item;
   lists in table cells, footnotes, boxed text and quotes) survives in both
   dialects and nests as Markdown; one hand-written document per shape.
+- `tests/test_formula_status.py` — `formula_statuses` gives each formula
+  element a conversion renders one status, in document order, wherever the
+  formula sits (a title, a table cell, a caption, a citation), in both
+  dialects; hand-written documents, and the fixture articles where fetched.
 
 ### Fetching test fixtures
 

@@ -29,7 +29,13 @@ def _elsevier(section: str) -> bytes:
     ).encode()
 
 
+def _front(article_meta: str) -> bytes:
+    return f'<article><front><article-meta>{article_meta}</article-meta></front></article>'.encode()
+
+
 _TABLE = '<table><tbody><tr><td>cell text</td></tr></tbody></table>'
+_XHTML = 'xmlns:xhtml="http://www.w3.org/1999/xhtml"'
+_OASIS = 'xmlns:oasis="http://www.niso.org/standards/z39-96/ns/oasis-exchange/table"'
 
 # One document per container shape; the text of each is distinct so a missing node is attributable.
 DOCUMENTS = {
@@ -96,6 +102,105 @@ DOCUMENTS = {
         f'<sec><table-wrap id="T1"><label>Table 1</label>{_TABLE}<table-wrap-foot><fn-group><fn id="tfn1">'
         '<label>fa</label><p>Grouped footnote.</p></fn></fn-group><attrib>Adapted from Doe.</attrib>'
         '</table-wrap-foot></table-wrap></sec>'
+    ),
+    'jats-table-wrap-of-several-tables': _jats(
+        '<sec><table-wrap id="T1"><label>Table 1</label><caption><p>Split caption.</p></caption>'
+        '<table><tbody><tr><td>First part.</td></tr></tbody></table>'
+        '<table><tbody><tr><td>Second part.</td></tr></tbody></table>'
+        '<table><tbody><tr><td>Third part.</td></tr></tbody></table>'
+        '<table-wrap-foot><p>Split foot.</p></table-wrap-foot></table-wrap></sec>'
+    ),
+    'jats-sub-articles': (
+        b'<article><front><article-meta><title-group><article-title>Main title</article-title></title-group>'
+        b'</article-meta></front><body><p>Main text.</p></body>'
+        b'<sub-article article-type="decision-letter" id="sa1"><front-stub><title-group>'
+        b'<article-title>Decision letter</article-title></title-group></front-stub>'
+        b'<body><p>The reviewers ask for segregation data.</p></body></sub-article>'
+        b'<sub-article article-type="translation" id="sa2" xml:lang="en"><front><article-meta><title-group>'
+        b'<article-title>Translated title</article-title></title-group><abstract><p>Translated abstract.</p>'
+        b'</abstract></article-meta></front><body><sec><title>Case</title><p>Translated body.</p></sec></body>'
+        b'<back><ack><p>Translated thanks.</p></ack></back>'
+        b'<response id="sa3"><front-stub><title-group><article-title>Nested reply</article-title></title-group>'
+        b'</front-stub><body><p>Nested response text.</p></body></response></sub-article></article>'
+    ),
+    'jats-ack-with-own-text-and-a-section': (
+        b'<article><front><article-meta><title-group><article-title>Title text</article-title></title-group>'
+        b'</article-meta></front><back><ack><title>Acknowledgements</title><p>We thank the family.</p>'
+        b'<sec><title>Disclosure</title><p>No conflicts.</p></sec></ack></back></article>'
+    ),
+    'jats-untitled-app-group-with-a-paragraph': (
+        b'<article><front><article-meta><title-group><article-title>Title text</article-title></title-group>'
+        b'</article-meta></front><back><app-group><p>Group lead paragraph.</p><app><title>Appendix A</title>'
+        b'<p>Appendix text.</p></app></app-group></back></article>'
+    ),
+    'jats-front-matter-notes-and-statements': (
+        b'<article><front><article-meta><title-group><article-title>Title text</article-title></title-group>'
+        b'<author-notes><corresp>Correspondence: someone@example.org</corresp>'
+        b'<p>These authors contributed equally.</p></author-notes>'
+        b'<abstract><p>Original abstract.</p></abstract>'
+        b'<trans-abstract xml:lang="en"><p>Translated abstract text.</p></trans-abstract>'
+        b'<funding-group><funding-statement>Supported by foundation grant 42.</funding-statement></funding-group>'
+        b'</article-meta><notes><fn-group><fn><p>Front note text.</p></fn></fn-group></notes></front>'
+        b'<body><p>Body text.</p></body></article>'
+    ),
+    'jats-supplementary-material-labelled-on-its-media': _jats(
+        '<sec><supplementary-material id="S1"><media xlink:href="s1.docx" '
+        'xmlns:xlink="http://www.w3.org/1999/xlink"><label>Additional file 1</label><caption><p>Variants found in '
+        'the proband.</p></caption></media></supplementary-material></sec>'
+    ),
+    'jats-float-with-attribution-and-note': _jats(
+        '<sec><fig id="F1"><label>Figure 1</label><caption><p>Figure caption.</p></caption>'
+        '<graphic xlink:href="f1.jpg" xmlns:xlink="http://www.w3.org/1999/xlink"/><p>Figure note.</p>'
+        '<attrib>Reproduced from Doe.</attrib></fig>'
+        f'<table-wrap id="T1"><label>Table 1</label><caption><p>Table caption.</p></caption>{_TABLE}'
+        '<attrib>Adapted from Roe.</attrib></table-wrap></sec>'
+    ),
+    'jats-display-formula-of-text': _jats(
+        '<sec><disp-formula id="E1">Score = <italic>count</italic> times weight<label>(1)</label></disp-formula></sec>'
+    ),
+    'jats-table-wrap-in-supplementary-material': _jats(
+        '<sec><supplementary-material id="S1"><label>Table S1</label><caption><p>Supplementary caption.</p></caption>'
+        '<table-wrap id="TS1"><label>Inner table</label><table><tbody><tr><td>Supplementary cell.</td></tr></tbody>'
+        '</table></table-wrap><p>Supplementary note.</p></supplementary-material></sec>'
+    ),
+    'jats-table-wrap-in-fig': _jats(
+        '<sec><fig id="F1"><label>Figure 1</label><caption><p>Figure caption.</p></caption>'
+        '<table-wrap id="TF1"><label>Panel table</label><table><tbody><tr><td>Figure cell.</td></tr></tbody></table>'
+        '</table-wrap></fig></sec>'
+    ),
+    'jats-bare-table-in-section': _jats(
+        '<sec><p>Before the table.</p><table><tbody><tr><td>Bare cell A.</td><td>Bare cell B.</td></tr></tbody>'
+        '</table></sec>'
+    ),
+    'jats-table-in-cell': _jats(
+        '<sec><table-wrap id="T1"><label>Table 1</label><table><tbody><tr><td>Outer cell.</td><td><table><tbody>'
+        '<tr><td>Inner one.</td><td>Inner two.</td></tr><tr><td>Inner three.</td><td>Inner four.</td></tr></tbody>'
+        '</table></td></tr></tbody></table></table-wrap></sec>'
+    ),
+    'jats-table-of-several-row-groups': _jats(
+        '<sec><table-wrap id="T1"><label>Table 1</label><table>'
+        '<thead><tr><th>Head cell.</th></tr></thead>'
+        '<tbody><tr><td>First body.</td></tr></tbody>'
+        '<tbody><tr><td>Second body.</td></tr></tbody>'
+        '<tfoot><tr><td>Foot row.</td></tr></tfoot></table></table-wrap></sec>'
+    ),
+    'jats-table-of-bare-rows': _jats(
+        '<sec><table-wrap id="T1"><label>Table 1</label><table>'
+        '<tr><td>Bare one.</td></tr><tr><td>Bare two.</td></tr></table></table-wrap></sec>'
+    ),
+    'jats-table-wrap-of-several-feet': _jats(
+        f'<sec><table-wrap id="T1"><label>Table 1</label>{_TABLE}'
+        '<table-wrap-foot><fn id="tfn1"><label>fa</label><p>First foot.</p></fn></table-wrap-foot>'
+        '<table-wrap-foot><fn id="tfn2"><label>fb</label><p>Second foot.</p></fn></table-wrap-foot>'
+        '<table-wrap-foot><p>Third foot.</p></table-wrap-foot></table-wrap></sec>'
+    ),
+    'jats-table-wrap-of-several-alternatives': _jats(
+        '<sec><table-wrap id="T1"><label>Table 1</label>'
+        '<alternatives><graphic xlink:href="t1a.png" xmlns:xlink="http://www.w3.org/1999/xlink"/>'
+        '<table><tbody><tr><td>Marked-up first.</td></tr></tbody></table></alternatives>'
+        '<alternatives><graphic xlink:href="t1b.png" xmlns:xlink="http://www.w3.org/1999/xlink"/>'
+        '<table><tbody><tr><td>Marked-up second.</td></tr></tbody></table></alternatives>'
+        '</table-wrap></sec>'
     ),
     'jats-list-in-footnote': _jats(
         f'<sec><table-wrap id="T1"><label>Table 1</label>{_TABLE}<table-wrap-foot><fn><label>f1</label>'
@@ -190,6 +295,60 @@ DOCUMENTS = {
         '<sec><p><media xmlns:xlink="http://www.w3.org/1999/xlink" xlink:href="s1.pdf" id="M1">'
         '<label>Additional file 1.</label><caption><p>Supplementary methods.</p></caption></media></p></sec>'
     ),
+    'jats-affiliation-no-author-cites': _front(
+        '<contrib-group><contrib contrib-type="author"><name><surname>Doe</surname><given-names>Ann</given-names>'
+        '</name><xref ref-type="aff" rid="A11"/></contrib>'
+        '<aff id="A11"><label>11</label>Department of Genetics, Cited University</aff></contrib-group>'
+        '<aff id="A29"><label>29</label>Division of Cardiology, Uncited Hospital</aff>'
+    ),
+    'jats-affiliation-inside-contrib': _front(
+        '<contrib-group><contrib contrib-type="author"><name><surname>Doe</surname><given-names>Ann</given-names>'
+        '</name><aff>Department of Biotechnology, Verona, Italy</aff></contrib>'
+        '<contrib contrib-type="author" corresp="yes"><name><surname>Roe</surname><given-names>Bob</given-names>'
+        '</name><aff>Department of Biology, Padova, Italy</aff></contrib>'
+        '<contrib contrib-type="author"><name><surname>Poe</surname><given-names>Cy</given-names></name>'
+        '<aff>Department of Biotechnology, Verona, Italy</aff></contrib></contrib-group>'
+        '<contrib-group><contrib contrib-type="editor"><name><surname>Vee</surname><given-names>Olga</given-names>'
+        '</name><role>Reviewing editor</role><aff>Editorial Institute, Elsewhere</aff></contrib></contrib-group>'
+    ),
+    'jats-affiliation-alternatives': _front(
+        '<contrib-group><contrib contrib-type="author"><name><surname>Wu</surname><given-names>Xing</given-names>'
+        '</name><xref ref-type="aff" rid="aff1"/></contrib><aff-alternatives id="aff1">'
+        '<aff><label>12</label><institution>医学遗传科</institution></aff>'
+        '<aff xml:lang="en"><label>12</label><institution>Department of Medical Genetics</institution></aff>'
+        '</aff-alternatives></contrib-group>'
+    ),
+    'jats-affiliation-of-the-group-alone': _front(
+        '<contrib-group><contrib contrib-type="author"><name><surname>Doe</surname><given-names>Ann</given-names>'
+        '</name></contrib><aff>From the Department of Neuroscience, Some Institute</aff></contrib-group>'
+    ),
+    'jats-xhtml-namespaced-table': _jats(
+        f'<sec><table-wrap {_XHTML}><label>Table 1</label><caption><p>Namespaced grid.</p></caption><xhtml:table>'
+        '<xhtml:thead><xhtml:tr><xhtml:th>Gene</xhtml:th><xhtml:th>Variant</xhtml:th></xhtml:tr></xhtml:thead>'
+        '<xhtml:tbody><xhtml:tr><xhtml:td rowspan="2">ABC1</xhtml:td><xhtml:td>c.1A>G</xhtml:td></xhtml:tr>'
+        '<xhtml:tr><xhtml:td>c.2C>T</xhtml:td></xhtml:tr></xhtml:tbody></xhtml:table></table-wrap></sec>'
+    ),
+    'jats-cals-table': _jats(
+        f'<sec><table-wrap {_OASIS}><label>Table 2</label><caption><p>CALS grid.</p></caption><oasis:table>'
+        '<oasis:tgroup cols="3"><oasis:colspec colname="c1"/><oasis:colspec colname="c2"/>'
+        '<oasis:colspec colname="c3"/><oasis:thead><oasis:row><oasis:entry morerows="1">Gene</oasis:entry>'
+        '<oasis:entry namest="c2" nameend="c3">Patient one</oasis:entry></oasis:row><oasis:row>'
+        '<oasis:entry>cDNA</oasis:entry><oasis:entry>Protein</oasis:entry></oasis:row></oasis:thead><oasis:tbody>'
+        '<oasis:row><oasis:entry morerows="1">ABC1</oasis:entry><oasis:entry>c.1A>G</oasis:entry>'
+        '<oasis:entry>p.Lys1Arg</oasis:entry></oasis:row><oasis:row><oasis:entry>c.2C>T</oasis:entry>'
+        '<oasis:entry>p.Ala2Val</oasis:entry></oasis:row></oasis:tbody></oasis:tgroup></oasis:table></table-wrap></sec>'
+    ),
+    'jats-cals-table-in-cell': _jats(
+        f'<sec><table-wrap {_OASIS}><label>Table 3</label><table><tbody><tr><td>Outer cell.</td><td>'
+        '<oasis:table><oasis:tgroup cols="2"><oasis:tbody><oasis:row><oasis:entry>Inner one.</oasis:entry>'
+        '<oasis:entry>Inner two.</oasis:entry></oasis:row></oasis:tbody></oasis:tgroup></oasis:table>'
+        '</td></tr></tbody></table></table-wrap></sec>'
+    ),
+    'jats-author-comment': _front(
+        '<contrib-group><contrib contrib-type="author"><name><surname>Doe</surname><given-names>Ann</given-names>'
+        '</name><author-comment content-type="disclosure"><p><list list-type="order"><title>Patents:</title>'
+        '<list-item><p>NONE</p></list-item></list></p></author-comment></contrib></contrib-group>'
+    ),
     'elsevier-list-under-item': _elsevier(
         '<list><list-item><para>Outer one.</para><list><list-item><para>Inner A.</para></list-item></list>'
         '</list-item><list-item><para>Outer two.</para></list-item></list>'
@@ -244,6 +403,71 @@ DOCUMENTS = {
 # <alternatives> alternative is rendered — or whose only distinguishing node is one character (a bare
 # ``3`` label, a one-letter math label), so only their layout is checked.
 LAYOUT_ONLY = {
+    'jats-literal-star-inside-emphasis': _jats('<sec><p>Nonsense <italic>p.Arg97*</italic> found.</p></sec>'),
+    'jats-literal-star-after-emphasis': _jats('<sec><p>Frameshift (p.Gln12Arg <italic>fs</italic>*5).</p></sec>'),
+    'jats-literal-star-before-emphasis': _jats('<sec><p>Marked *<bold>significant</bold> here.</p></sec>'),
+    'jats-literal-underscore-inside-emphasis': _jats('<sec><p>Deletion <italic>c.76_78del</italic> found.</p></sec>'),
+    'jats-literal-star-inside-nested-emphasis': _jats(
+        '<sec><p>Allele <bold><italic>p.Arg97*</italic> stop</bold> found.</p></sec>'
+    ),
+    'jats-adjacent-emphasis-runs': _jats('<sec><p>Gene <italic>AB</italic><bold>CD</bold> here.</p></sec>'),
+    'jats-italic-at-the-edge-of-italic': _jats('<sec><p>See <italic><italic>Inner</italic> outer</italic>.</p></sec>'),
+    'jats-emphasis-between-words': _jats('<sec><p>The <italic>FGD1</italic> gene, <bold>bold</bold>.</p></sec>'),
+    'jats-emphasis-without-text': _jats('<sec><p>Before <italic></italic>after <bold> </bold>end.</p></sec>'),
+    'elsevier-literal-star-inside-emphasis': _elsevier('<para>Nonsense <italic>p.Arg97*</italic> found.</para>'),
+    'jats-emphasis-inside-a-word': _jats('<sec><p>Variant p.His445<italic>fs</italic>X136 found.</p></sec>'),
+    'jats-emphasis-flush-on-one-side': _jats(
+        '<sec><p>Variant c.76<italic>A</italic>&gt;<italic>G</italic> and <bold>Tgfb2</bold>-null.</p></sec>'
+    ),
+    'jats-footnote-opening-with-a-bold-heading': (
+        b'<article><back><fn-group><fn><p><bold>Funding information</bold>This study was funded.</p></fn>'
+        b'<fn><p><bold>Competing interests.</bold> None declared.</p></fn></fn-group></back></article>'
+    ),
+    'elsevier-emphasis-inside-a-word': _elsevier('<para>Variant p.His445<italic>fs</italic>X136 found.</para>'),
+    'jats-adjacent-superscripts': _jats(
+        '<sec><p>Dose 10<sup>-</sup><sup>4</sup> M, area 5 m<sup>2</sup><sup>a</sup>, allele CG<sup>0</sup>'
+        '<sup>758-G4</sup>.</p></sec>'
+    ),
+    'jats-funder-identifier-beside-its-name': _jats(
+        '<sec><p>Funded by <funding-source><institution-wrap><institution-id institution-id-type="doi">'
+        '10.13039/501100000000</institution-id><institution>National Example Fund</institution></institution-wrap>'
+        '</funding-source> grant 7.</p></sec>'
+    ),
+    'jats-citation-of-several-references': _jats(
+        '<sec><p>As reported [<xref ref-type="bibr" rid="b8 b9 b10">8-10</xref>].</p></sec>'
+    ),
+    'jats-header-spanning-columns': _jats(
+        '<sec><table-wrap><label>Table 1</label><table><thead>'
+        '<tr><th rowspan="2">Gene</th><th colspan="2">Patient 1</th><th colspan="2">Patient 2</th></tr>'
+        '<tr><th>cDNA</th><th>Protein</th><th>cDNA</th><th>Protein</th></tr></thead>'
+        '<tbody><tr><td colspan="2">Spanning body</td><td>c.1A>G</td><td>c.2C>T</td><td>p.Arg2Ter</td></tr></tbody>'
+        '</table></table-wrap></sec>'
+    ),
+    'jats-label-with-inline-markup': _jats(
+        '<sec><table-wrap id="T2"><label>Table <bold>2</bold></label><caption><p>Marked label.</p></caption>'
+        f'{_TABLE}</table-wrap></sec>'
+    ),
+    'jats-rowspan-to-the-end-of-the-group': _jats(
+        '<sec><table-wrap><label>Table 1</label><table><tbody>'
+        '<tr><td rowspan="0">P1</td><td>c.1A>G</td></tr><tr><td>c.2C>T</td></tr></tbody></table></table-wrap></sec>'
+    ),
+    'jats-rowspan-past-the-last-row': _jats(
+        '<sec><table-wrap><label>Table 1</label><table><tbody>'
+        '<tr><td rowspan="5">P1</td><td>c.1A>G</td></tr><tr><td>c.2C>T</td></tr></tbody></table></table-wrap>'
+        '<p>After.</p></sec>'
+    ),
+    'jats-span-that-is-no-number': _jats(
+        '<sec><table-wrap><label>Table 1</label><table><tbody>'
+        '<tr><td colspan="">P1</td><td rowspan="two">c.1A>G</td></tr></tbody></table></table-wrap></sec>'
+    ),
+    'jats-footnote-reference-after-a-cell-value': _jats(
+        '<sec><table-wrap id="T1"><label>Table 1</label><table><tbody><tr><td>P1<xref ref-type="table-fn" '
+        'rid="tfn1">a</xref></td><td>12<sup><xref ref-type="table-fn" rid="tfn2">b</xref></sup></td>'
+        '<td>Yes<xref ref-type="table-fn" rid="tfn3"><sup>c</sup></xref></td></tr></tbody></table></table-wrap></sec>'
+    ),
+    'jats-footnote-reference-after-a-number': _jats(
+        '<sec><p>Significant at 0.05<xref ref-type="fn" rid="fn3">3</xref> in both cohorts.</p></sec>'
+    ),
     'jats-labels-bullet-glyphs': _jats(
         '<sec><list list-type="simple"><list-item><label>•</label><p>Outer glyph.</p>'
         '<list list-type="simple"><list-item><label>◦</label><p>Inner glyph.</p></list-item></list></list-item>'
@@ -340,6 +564,48 @@ def test_every_text_node_survives(name: str) -> None:
         ('jats-wide-marker', '10. Ten.\n    - Sub of ten.'),
         ('jats-list-in-cell', '| - *SOST*-related sclerosteosis<br>- Facial deformity | Para one<br>Para two |'),
         ('jats-table-foot-fn-group', '\n\n<sup>fa</sup> Grouped footnote. Adapted from Doe.'),
+        (
+            'jats-table-of-several-row-groups',
+            '| Head cell. |\n| --- |\n| First body. |\n| Second body. |\n| Foot row. |',
+        ),
+        ('jats-table-of-bare-rows', '|  |\n| --- |\n| Bare one. |\n| Bare two. |'),
+        ('jats-rowspan-to-the-end-of-the-group', '| P1 | c.1A>G |\n| P1 | c.2C>T |'),
+        ('jats-label-with-inline-markup', '**Table 2** Marked label.'),
+        (
+            'jats-adjacent-superscripts',
+            'Dose 10<sup>-4</sup> M, area 5 m<sup>2</sup><sup>a</sup>, allele CG<sup>0</sup><sup>758-G4</sup>.',
+        ),
+        ('jats-funder-identifier-beside-its-name', 'Funded by National Example Fund grant 7.'),
+        ('jats-citation-of-several-references', 'As reported [[8-10](#b8)].'),
+        ('jats-sub-articles', 'Main text.\n\n---\n\n# Decision letter\n\nThe reviewers ask for segregation data.'),
+        ('jats-sub-articles', '\n\n---\n\n# Nested reply\n\nNested response text.'),
+        (
+            'jats-header-spanning-columns',
+            '| Gene | Patient 1 / cDNA | Patient 1 / Protein | Patient 2 / cDNA | Patient 2 / Protein |\n'
+            '| --- | --- | --- | --- | --- |\n| Spanning body |  | c.1A>G | c.2C>T | p.Arg2Ter |',
+        ),
+        (
+            'jats-xhtml-namespaced-table',
+            '**Table 1** Namespaced grid.\n\n| Gene | Variant |\n| --- | --- |\n| ABC1 | c.1A>G |\n| ABC1 | c.2C>T |',
+        ),
+        (
+            'jats-cals-table',
+            '**Table 2** CALS grid.\n\n| Gene | Patient one / cDNA | Patient one / Protein |\n| --- | --- | --- |\n'
+            '| ABC1 | c.1A>G | p.Lys1Arg |\n| ABC1 | c.2C>T | p.Ala2Val |',
+        ),
+        ('jats-cals-table-in-cell', '| Outer cell. | Inner one. ; Inner two. |'),
+        ('jats-bare-table-in-section', 'Before the table.\n\n|  |  |\n| --- | --- |\n| Bare cell A. | Bare cell B. |'),
+        ('jats-table-in-cell', '| Outer cell. | Inner one. ; Inner two.<br>Inner three. ; Inner four. |'),
+        ('jats-rowspan-past-the-last-row', '| P1 | c.1A>G |\n| P1 | c.2C>T |\n\nAfter.'),
+        ('jats-span-that-is-no-number', '| P1 | c.1A>G |'),
+        ('jats-footnote-reference-after-a-cell-value', '| P1<sup>a</sup> | 12<sup>b</sup> | Yes<sup>c</sup> |'),
+        ('jats-footnote-reference-after-a-number', 'Significant at 0.05<sup>3</sup> in both cohorts.'),
+        ('jats-table-wrap-of-several-feet', '\n\n<sup>fa</sup> First foot. <sup>fb</sup> Second foot. Third foot.'),
+        (
+            'jats-table-wrap-of-several-tables',
+            '**Table 1** Split caption.\n\n|  |\n| --- |\n| First part. |\n\n|  |\n| --- |\n| Second part. |'
+            '\n\n|  |\n| --- |\n| Third part. |\n\nSplit foot.',
+        ),
         ('elsevier-table-footnote', '\n\n<a id="tf1"></a><sup>fa</sup> Foot lead. - Foot item.'),
         ('jats-boxed-text', '> **Learn More**\n>\n> Caption para.\n> \n> Lead para.\n> \n> - Boxed item.'),
         ('jats-boxed-text', '> <a id="B2"></a>\n> > Inner box.'),
@@ -352,6 +618,38 @@ def test_every_text_node_survives(name: str) -> None:
         (
             'jats-captioned-media-in-paragraph',
             '<a id="M1"></a>\n[media](s1.pdf)\n**Additional file 1.** Supplementary methods.',
+        ),
+        (
+            'jats-affiliation-no-author-cites',
+            '<sup>11</sup> Department of Genetics, Cited University\n<sup>29</sup> Division of Cardiology, Uncited',
+        ),
+        ('jats-affiliation-inside-contrib', 'Ann Doe<sup>1</sup>, Bob Roe\\*<sup>2</sup>, Cy Poe<sup>1</sup>'),
+        (
+            'jats-affiliation-inside-contrib',
+            '<sup>1</sup> Department of Biotechnology, Verona, Italy\n<sup>2</sup> Department of Biology, Padova, '
+            'Italy\n\n**Reviewing editor:** Olga Vee, Editorial Institute, Elsewhere\n\n',
+        ),
+        (
+            'jats-affiliation-alternatives',
+            'Xing Wu<sup>12</sup>\n\n<sup>12</sup> 医学遗传科 / Department of Medical Genetics',
+        ),
+        ('jats-author-comment', '**Ann Doe**\n\n**Patents:**\n\n1. NONE'),
+        ('jats-literal-star-inside-emphasis', 'Nonsense <em>p.Arg97*</em> found.'),
+        ('jats-literal-star-after-emphasis', 'Frameshift (p.Gln12Arg <em>fs</em>*5).'),
+        ('jats-literal-star-before-emphasis', 'Marked *<strong>significant</strong> here.'),
+        ('jats-literal-underscore-inside-emphasis', 'Deletion *c.76_78del* found.'),
+        ('jats-literal-star-inside-nested-emphasis', 'Allele <strong><em>p.Arg97*</em> stop</strong> found.'),
+        ('jats-adjacent-emphasis-runs', 'Gene *AB*<strong>CD</strong> here.'),
+        ('jats-italic-at-the-edge-of-italic', 'See *<em>Inner</em> outer*.'),
+        ('jats-emphasis-between-words', 'The *FGD1* gene, **bold**.'),
+        ('jats-emphasis-without-text', 'Before after end.'),
+        ('elsevier-literal-star-inside-emphasis', 'Nonsense <em>p.Arg97*</em> found.'),
+        ('jats-emphasis-inside-a-word', 'Variant p.His445<em>fs</em>X136 found.'),
+        ('jats-emphasis-flush-on-one-side', 'Variant c.76<em>A</em>>*G* and **Tgfb2**-null.'),
+        ('elsevier-emphasis-inside-a-word', 'Variant p.His445<em>fs</em>X136 found.'),
+        (
+            'jats-footnote-opening-with-a-bold-heading',
+            '## Funding information\n\nThis study was funded.\n\n## Competing interests\n\nNone declared.',
         ),
         ('elsevier-list-under-item', '- Outer one.\n  - Inner A.\n- Outer two.'),
         ('elsevier-list-inside-para', '- Outer one.\n  - Inner A.\n  - Inner B.\n- Outer two.'),

@@ -16,10 +16,11 @@ own dispatcher and calls :func:`inline_wrap` for the shared leaf wrappings.
 
 from __future__ import annotations
 
+import dataclasses
 import re
 import textwrap
 import xml.etree.ElementTree as ET
-from collections.abc import Iterable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 
 XLINK_NS = 'http://www.w3.org/1999/xlink'
 MML_NS = 'http://www.w3.org/1998/Math/MathML'
@@ -199,12 +200,23 @@ def md_cell(blocks: Iterable[str]) -> str:
 # Inline leaf formatters
 # ---------------------------------------------------------------------------
 
+# An emphasis run's markers: (opening sentinel, closing sentinel, Markdown marker, HTML tag). The sentinels are
+# C0 controls, which XML 1.0 text cannot hold, so none comes from a source document.
+_EMPHASIS = {
+    'italic': ('\x01', '\x02', '*', 'em'),
+    'bold': ('\x03', '\x04', '**', 'strong'),
+}
+_OPENS = {opening: kind for kind, (opening, _, _, _) in _EMPHASIS.items()}
+_CLOSES = {closing: kind for kind, (_, closing, _, _) in _EMPHASIS.items()}
+_SENTINEL_RE = re.compile('[\x01-\x04]')
+
 # Canonical inline-styling tag → markdown wrapping template. Each dialect
 # maps its own element names (e.g. JATS <sub> vs Elsevier <inf>) onto these
-# canonical keys before calling inline_wrap.
+# canonical keys before calling inline_wrap; an emphasis run is wrapped in
+# sentinels that :func:`resolve_emphasis` writes out.
 _INLINE_WRAP = {
-    'italic': '*{}*',
-    'bold': '**{}**',
+    'italic': '\x01{}\x02',
+    'bold': '\x03{}\x04',
     'sup': '<sup>{}</sup>',
     'sub': '<sub>{}</sub>',
     'underline': '<u>{}</u>',
@@ -223,20 +235,113 @@ def inline_wrap(name: str, inner: str) -> str | None:
     return tpl.format(inner) if tpl is not None else None
 
 
+@dataclasses.dataclass
+class _Run:
+    """An emphasis run between its sentinels: its kind and its content, text and nested runs in order."""
+
+    kind: str
+    children: list[str | _Run]
+
+    def text(self) -> str:
+        return ''.join(child if isinstance(child, str) else child.text() for child in self.children)
+
+
+def _parse_emphasis(raw: str) -> list[str | _Run]:
+    root: list[str | _Run] = []
+    open_runs: list[_Run] = []
+    pos = 0
+    for match in _SENTINEL_RE.finditer(raw):
+        level = open_runs[-1].children if open_runs else root
+        if match.start() > pos:
+            level.append(raw[pos : match.start()])
+        pos = match.end()
+        sentinel = match.group()
+        if sentinel in _OPENS:
+            run = _Run(_OPENS[sentinel], [])
+            level.append(run)
+            open_runs.append(run)
+        elif open_runs and open_runs[-1].kind == _CLOSES[sentinel]:
+            open_runs.pop()
+        else:
+            raise ValueError(f'unbalanced {_CLOSES[sentinel]} emphasis close in {raw!r}')
+    if open_runs:
+        raise ValueError(f'unclosed {open_runs[-1].kind} emphasis in {raw!r}')
+    if pos < len(raw):
+        root.append(raw[pos:])
+    return root
+
+
+def _collides(neighbour: str) -> bool:
+    """A Markdown marker flush against ``neighbour`` (``''`` at an edge) would not delimit the run at a word edge."""
+    return neighbour != '' and (neighbour == '*' or neighbour.isalnum())
+
+
+def _render_emphasis(items: list[str | _Run], parent: tuple[str, bool] | None) -> str:
+    """Write ``items`` out; ``parent`` is the enclosing run's kind and whether it is written as Markdown."""
+    out = ''
+    for i, item in enumerate(items):
+        if isinstance(item, str):
+            out += item
+            continue
+        before = out[-1] if out else ''
+        nxt = items[i + 1] if i + 1 < len(items) else None
+        after = nxt[0] if isinstance(nxt, str) else ''
+        # A Markdown parent of the same kind would put this run's marker flush against its own.
+        at_edge = parent is not None and parent[1] and parent[0] == item.kind and (not before or nxt is None)
+        content = item.text()
+        if not content.strip():
+            out += _render_emphasis(item.children, parent)
+            continue
+        markdown = not (at_edge or '*' in content or _collides(before) or _collides(after))
+        inner = _render_emphasis(item.children, (item.kind, markdown))
+        _, _, marker, tag = _EMPHASIS[item.kind]
+        out += f'{marker}{inner}{marker}' if markdown else f'<{tag}>{inner}</{tag}>'
+    return out
+
+
+def resolve_emphasis(raw: str) -> str:
+    """Write each emphasis run :func:`inline_wrap` marked in ``raw`` as Markdown, or as HTML where markers misparse.
+
+    A run keeps its ``*``/``**`` markers unless a marker would sit flush against a literal ``*`` (inside the run,
+    or just outside it), against a letter or digit outside it (inside a word, where a reader that takes markers
+    only at word edges would keep them as text), or against the same marker of the run around it; such a run is
+    written ``<em>``/``<strong>``. A literal ``_`` changes nothing: no run is written with ``_`` markers. An edge
+    of ``raw`` counts as a boundary. A run with no visible text is written as its content alone.
+
+    Raises:
+        ValueError: If the sentinels in ``raw`` are not balanced and nested.
+    """
+    return _render_emphasis(_parse_emphasis(raw), None)
+
+
+def check_no_emphasis_sentinel(markdown: str) -> str:
+    """Return ``markdown``, raising if an emphasis run was never passed through :func:`resolve_emphasis`."""
+    if _SENTINEL_RE.search(markdown):
+        raise ValueError('an emphasis run reached the output unresolved')
+    return markdown
+
+
 # ---------------------------------------------------------------------------
 # Markdown-table grid builder
 # ---------------------------------------------------------------------------
 
 
-def expand_rows(raw_rows: list[list[tuple[str, int, int]]]) -> list[list[str]]:
+def expand_rows(raw_rows: list[list[tuple[str, int, int]]], *, repeat_across: bool = False) -> list[list[str]]:
     """Expand colspan/rowspan into a rectangular grid of strings.
 
     Each input row is a list of ``(content, colspan, rowspan)`` tuples.
 
     colspan > 1: content in the first slot, empty string in the rest
-                 (preserves the column label without duplicating it).
+                 (preserves the column label without duplicating it);
+                 with ``repeat_across``, content in every spanned slot.
+                 A header row wants that: "Patient 1" over "cDNA" and
+                 "Protein" labels both columns, and collapsing the header
+                 rows column by column would otherwise leave the second
+                 as "Protein" with no patient.
     rowspan > 1: content repeated in each spanned row
                  (keeps every row self-contained for an LLM reader).
+                 A span running past the last row stops there: the rows
+                 given are all the rows there are.
     """
     if not raw_rows:
         return []
@@ -247,10 +352,10 @@ def expand_rows(raw_rows: list[list[tuple[str, int, int]]]) -> list[list[str]]:
             # Advance past any cells already occupied by a rowspan above.
             while (row_idx, col_idx) in occupied:
                 col_idx += 1
-            for dr in range(rowspan):
+            for dr in range(min(rowspan, len(raw_rows) - row_idx)):
                 for dc in range(colspan):
-                    # Repeat content across rowspan; use "" for extra colspan slots.
-                    occupied[(row_idx + dr, col_idx + dc)] = content if dc == 0 else ''
+                    # Repeat content across rowspan; use "" for extra colspan slots unless asked to repeat there too.
+                    occupied[(row_idx + dr, col_idx + dc)] = content if dc == 0 or repeat_across else ''
             col_idx += colspan
 
     if not occupied:
@@ -266,13 +371,13 @@ def render_grid(
 ) -> str:
     """Build a markdown table from normalized ``(content, colspan, rowspan)`` rows.
 
-    Shared by the JATS (XHTML) and Elsevier (CALS) table renderers: each
-    dialect translates its own spanning model into the normalized tuple
-    rows, then hands them here. Markdown tables only support a single
+    Shared by the XHTML table renderer of JATS and the CALS one
+    (:func:`render_cals_grid`): each translates its own spanning model into
+    the normalized tuple rows, then hands them here. Markdown tables only support a single
     header row, so multi-row headers are collapsed column-by-column with
     " / " joins (Nature / extended-data tables routinely use 2-4 levels).
     """
-    header_rows = expand_rows(header_rows_raw)
+    header_rows = expand_rows(header_rows_raw, repeat_across=True)
     body_rows = expand_rows(body_rows_raw)
 
     all_rows = header_rows + body_rows
@@ -313,3 +418,42 @@ def render_grid(
         lines.append('| ' + ' | '.join(pad(row)) + ' |')
 
     return '\n'.join(lines)
+
+
+def _local_children(elem: ET.Element, name: str) -> list[ET.Element]:
+    return [child for child in elem if get_tag(child) == name]
+
+
+def render_cals_grid(tgroup: ET.Element, render_entry: Callable[[ET.Element], str]) -> str:
+    """Render an OASIS CALS ``<tgroup>`` as a markdown table, each ``<entry>``'s content by ``render_entry``.
+
+    Elements match by local name, so a namespaced ``oasis:tgroup`` renders as an unprefixed one does. An entry
+    spans the columns from its ``namest`` to its ``nameend``, each the ``colname`` of one of the group's
+    ``<colspec>``s, and ``morerows`` rows below its own. The rows of ``<thead>`` are the header, those of
+    ``<tbody>`` the body.
+    """
+    colnum: dict[str, int] = {}
+    for i, colspec in enumerate(_local_children(tgroup, 'colspec'), 1):
+        num = colspec.get('colnum')
+        name = colspec.get('colname')
+        if name:
+            colnum[name] = int(num) if num and num.isdigit() else i
+
+    def cells(row: ET.Element) -> list[tuple[str, int, int]]:
+        out = []
+        for entry in _local_children(row, 'entry'):
+            namest, nameend = entry.get('namest'), entry.get('nameend')
+            colspan = 1
+            if namest and nameend and namest in colnum and nameend in colnum:
+                colspan = max(1, colnum[nameend] - colnum[namest] + 1)
+            morerows = entry.get('morerows')
+            rowspan = int(morerows) + 1 if morerows and morerows.lstrip('-').isdigit() else 1
+            out.append((render_entry(entry), colspan, max(1, rowspan)))
+        return out
+
+    def rows_of(group_name: str) -> list[list[tuple[str, int, int]]]:
+        return [
+            cells(row) for group in _local_children(tgroup, group_name)[:1] for row in _local_children(group, 'row')
+        ]
+
+    return render_grid(rows_of('thead'), rows_of('tbody'))

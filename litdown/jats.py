@@ -6,7 +6,6 @@ Public entry points: :func:`render` for an ``<article>`` root and
 
 from __future__ import annotations
 
-import copy
 import re
 import textwrap
 import xml.etree.ElementTree as ET
@@ -21,6 +20,9 @@ __all__ = ['render', 'render_book_part_wrapper']
 # template. PMC encodes accession numbers as ext-links with the bare
 # accession in xlink:href; resolving them to the appropriate database
 # makes the markdown directly usable downstream.
+# The <xref> kinds that point at a footnote: their text is the footnote's marker.
+_FOOTNOTE_REF_TYPES = frozenset({'table-fn', 'fn'})
+
 _EXT_LINK_RESOLVERS = {
     'pmc:entrez-protein': 'https://www.ncbi.nlm.nih.gov/protein/{}',
     'pmc:entrez-nucleotide': 'https://www.ncbi.nlm.nih.gov/nuccore/{}',
@@ -95,7 +97,8 @@ def _extract_tex(tex_math_el: ET.Element) -> str:
     m = re.search(r'\\begin\{document\}(.*?)\\end\{document\}', text, re.DOTALL)
     if m:
         text = m.group(1)
-    text = text.strip()
+    # Some publishers' templates open the document body with ``}{}`` before the delimited math.
+    text = re.sub(r'^[{}]+(?=\$)', '', text.strip())
     if text.startswith('$$') and text.endswith('$$'):
         text = text[2:-2].strip()
     elif text.startswith('$') and text.endswith('$'):
@@ -107,24 +110,32 @@ def _extract_tex(tex_math_el: ET.Element) -> str:
 _BARE_MATH_TAGS = frozenset({'math', 'tex-math', 'alternatives'})
 
 
-def _bare_math_md(el: ET.Element) -> str:
-    """Render a bare <math>, <tex-math> or <alternatives> in running text as inline math.
+def _bare_math_source(el: ET.Element) -> ET.Element | None:
+    """The <math> or <tex-math> a bare <math>, <tex-math> or <alternatives> is written from.
 
-    An <alternatives> yields one alternative — its <tex-math>, else its
-    <math> (namespaced or not), else :func:`_formula_body`'s graphic, else
-    the first alternative that renders as inline text — never every
-    alternative in turn.
+    An <alternatives> is written from its <tex-math> child, else its <math>
+    child (namespaced or not); None when it has neither child.
     """
-    tag = common.get_tag(el)
-    if tag == 'math':
-        return mathml.render_mathml(el, display=False)
-    if tag == 'tex-math':
-        return f'${_extract_tex(el)}$'
+    if common.get_tag(el) in ('math', 'tex-math'):
+        return el
     for math_tag in ('tex-math', 'math'):
         math = next((alt for alt in el if common.get_tag(alt) == math_tag), None)
         if math is not None:
-            return _bare_math_md(math)
-    return _formula_body(el, display=False) or next((md for alt in el if (md := inline_to_md(alt).strip())), '')
+            return math
+    return None
+
+
+def _bare_math_md(el: ET.Element) -> str:
+    """Render a bare <math>, <tex-math> or <alternatives> in running text as inline math.
+
+    An <alternatives> yields one alternative — the one :func:`_bare_math_source`
+    picks, else :func:`_formula_body`'s, else the first alternative that
+    renders as inline text — never every alternative in turn.
+    """
+    source = _bare_math_source(el)
+    if source is None:
+        return _formula_body(el, display=False) or next((md for alt in el if (md := inline_to_md(alt).strip())), '')
+    return _formula_md(source, el.get('id') or source.get('id'), display=False)
 
 
 def _heading(level: int, text: str) -> str:
@@ -137,70 +148,102 @@ def _heading(level: int, text: str) -> str:
 # ---------------------------------------------------------------------------
 
 
-def inline_to_md(elem: ET.Element | None) -> str:
+def _footnote_marker(inner: str) -> str:
+    """A footnote reference's rendered text as a superscript, with the whitespace around it left outside."""
+    marker = inner.strip()
+    if marker.startswith('<sup>') and marker.endswith('</sup>'):
+        return inner  # the source superscripts the marker inside the reference
+    lead, trail = inner[: len(inner) - len(inner.lstrip())], inner[len(inner.rstrip()) :]
+    return f'{lead}<sup>{marker}</sup>{trail}'
+
+
+def _xref_md(xref: ET.Element, inner: str, *, in_sup: bool) -> str:
+    """An <xref> whose content rendered as ``inner``: a link to a reference, figure or table, or a footnote's marker."""
+    ref_type = xref.get('ref-type', '')
+    # A reference to several targets lists their ids space-separated; a link takes one.
+    targets = xref.get('rid', '').split()
+    target = targets[0] if targets else ''
+    if ref_type in ('bibr', 'fig', 'table'):
+        # For a citation the surrounding text already provides [...] brackets; just make the number a hyperlink.
+        return f'[{inner}](#{target})'
+    if ref_type in _FOOTNOTE_REF_TYPES and inner.strip() and not in_sup:
+        # A footnote marker sits flush against the value it annotates ("P1" + "a", "0.05" + "3").
+        # Unmarked it reads as part of the value; the footnote's own label is a superscript too.
+        return _footnote_marker(inner)
+    return inner
+
+
+def inline_to_md(elem: ET.Element | None, replace: Mapping[ET.Element, str] | None = None) -> str:
     """Render an element's mixed content as inline Markdown.
 
     Output is always a single line: PMC OA JATS is pretty-printed, and
     every markdown construct this feeds (heading, list item, table row,
-    caption line) is line-terminated. See :func:`common.norm_ws`.
+    caption line) is line-terminated. See :func:`common.norm_ws`. An
+    emphasis run is written as Markdown or HTML by
+    :func:`common.resolve_emphasis`. A descendant in ``replace`` is written
+    as its text there, then its tail.
     """
+    return common.resolve_emphasis(_inline_md_raw(elem, replace))
+
+
+def _inline_md_raw(elem: ET.Element | None, replace: Mapping[ET.Element, str] | None = None) -> str:
+    """:func:`inline_to_md` with each emphasis run still between :func:`common.inline_wrap`'s sentinels."""
     if elem is None:
         return ''
 
     buf = []
     if elem.text:
         buf.append(elem.text)
+    own_tag = common.get_tag(elem)
 
     for child in elem:
         tag = common.get_tag(child)
-        inner = inline_to_md(child)
-
-        # Shared inline typographic leaves (italic/bold/sup/sub/underline/
-        # monospace/strike). JATS tag names line up 1:1 with the canonical
-        # keys, so no remapping is needed. monospace → backtick code span
-        # doubles as the markdown convention for variable names, paths, etc.
-        wrapped = common.inline_wrap(tag, inner)
-        if wrapped is not None:
-            buf.append(wrapped)
-        elif tag == 'break':
-            buf.append('<br>')
-        elif tag in ('sc', 'overline', 'roman', 'sans-serif', 'ruby'):
-            # These are font-family / typographic hints with no markdown
-            # equivalent worth emitting (sc = small caps, overline = bar
-            # above, etc.). Preserve the text content; drop the styling.
-            buf.append(inner)
-        elif tag == 'xref':
-            ref_type = child.get('ref-type', '')
-            rid = child.get('rid', '')
-            if ref_type == 'bibr':
-                # Surrounding document text already provides [...] brackets;
-                # just make the number a hyperlink.
-                buf.append(f'[{inner}](#{rid})')
-            elif ref_type in ('fig', 'table'):
-                buf.append(f'[{inner}](#{rid})')
-            else:
-                buf.append(inner)
-        elif tag == 'ext-link':
-            href = common.xlink_href(child)
-            link_type = child.get('ext-link-type', '')
-            if href.startswith(('http://', 'https://', 'ftp://')):
-                buf.append(f'[{inner or href}]({href})')
-            elif href and link_type in _EXT_LINK_RESOLVERS:
-                # Accession number — resolve via the per-database URL
-                # template. PMC encodes "pmc:entrez-protein" / "pdb" /
-                # "uniprot" / etc. with the bare accession in xlink:href.
-                resolved = _EXT_LINK_RESOLVERS[link_type].format(href)
-                buf.append(f'[{inner or href}]({resolved})')
-            else:
-                buf.append(inner or href)
+        if replace is not None and child in replace:
+            buf.append(replace[child])
+        # A formula or graphic renders from the element itself; its inner Markdown only as a fallback.
         elif tag == 'inline-formula':
-            buf.append(_render_inline_formula(child) or inner)
+            buf.append(_render_inline_formula(child) or _inline_md_raw(child, replace))
         elif tag in ('inline-graphic', 'graphic', 'media'):
             buf.append(common.norm_ws(_render_graphic(child, 0).replace('\n', ' ')))
         elif tag in _BARE_MATH_TAGS:
             buf.append(_bare_math_md(child))
         else:
-            buf.append(inner)
+            inner = _inline_md_raw(child, replace)
+
+            # Shared inline typographic leaves (italic/bold/sup/sub/underline/
+            # monospace/strike). JATS tag names line up 1:1 with the canonical
+            # keys, so no remapping is needed. monospace → backtick code span
+            # doubles as the markdown convention for variable names, paths, etc.
+            wrapped = common.inline_wrap(tag, inner)
+            if wrapped is not None:
+                buf.append(wrapped)
+            elif tag == 'break':
+                buf.append('<br>')
+            elif tag in ('sc', 'overline', 'roman', 'sans-serif', 'ruby'):
+                # These are font-family / typographic hints with no markdown
+                # equivalent worth emitting (sc = small caps, overline = bar
+                # above, etc.). Preserve the text content; drop the styling.
+                buf.append(inner)
+            elif tag == 'xref':
+                buf.append(_xref_md(child, inner, in_sup=own_tag == 'sup'))
+            elif tag == 'institution-id':
+                # A funder's registry identifier beside its name: an id, not text, and flush against the name.
+                pass
+            elif tag == 'ext-link':
+                href = common.xlink_href(child)
+                link_type = child.get('ext-link-type', '')
+                if href.startswith(('http://', 'https://', 'ftp://')):
+                    buf.append(f'[{inner or href}]({href})')
+                elif href and link_type in _EXT_LINK_RESOLVERS:
+                    # Accession number — resolve via the per-database URL
+                    # template. PMC encodes "pmc:entrez-protein" / "pdb" /
+                    # "uniprot" / etc. with the bare accession in xlink:href.
+                    resolved = _EXT_LINK_RESOLVERS[link_type].format(href)
+                    buf.append(f'[{inner or href}]({resolved})')
+                else:
+                    buf.append(inner or href)
+            else:
+                buf.append(inner)
 
         if child.tail:
             buf.append(child.tail)
@@ -231,8 +274,65 @@ def _title_group_heading(title_group: ET.Element, title_tag: str) -> str:
         sep = '' if tail.endswith(('.', '?', '!', ':')) else ':'
         text = f'{text}{sep} {subtitle}' if text else subtitle
         tail = common.flat_text(subtitle_el)
-    label = common.flat(title_group.findtext('label'))
+    label = common.flat_text(title_group.find('label'))
     return f'{label} {text}'.strip()
+
+
+def _affiliations(ameta: ET.Element) -> list[tuple[ET.Element, ET.Element | None]]:
+    """Every affiliation beneath <article-meta> in document order, with the <contrib> it sits in directly, if any.
+
+    JATS places an <aff> in <article-meta>, in a <contrib-group> or in a
+    <contrib>. An <aff-alternatives> is one affiliation, given in several
+    languages by the <aff>s inside it.
+    """
+    found: list[tuple[ET.Element, ET.Element | None]] = []
+
+    def walk(parent: ET.Element) -> None:
+        for child in parent:
+            if common.get_tag(child) in ('aff', 'aff-alternatives'):
+                found.append((child, parent if common.get_tag(parent) == 'contrib' else None))
+            else:
+                walk(child)
+
+    walk(ameta)
+    return found
+
+
+def _cited_aff_ids(contrib: ET.Element) -> list[str]:
+    """The ids of the affiliations a <contrib>'s own ``<xref ref-type="aff">`` children cite."""
+    return [rid for x in contrib.findall("xref[@ref-type='aff']") if (rid := x.get('rid', ''))]
+
+
+def _affiliation_label(aff: ET.Element) -> str:
+    """An affiliation's own marker: its <label>, or a <sup> standing for one (Frontiers); ``''`` if it has neither."""
+    if common.get_tag(aff) == 'aff-alternatives':
+        return next((label for alt in aff.findall('aff') if (label := _affiliation_label(alt))), '')
+    label = common.flat_text(aff.find('label'))
+    if not label and (sup := aff.find('sup')) is not None:
+        label = common.flat(sup.text)
+    return label
+
+
+def _affiliation_text(aff: ET.Element) -> str:
+    """An affiliation's text without its marker and without registry identifiers (ROR, GRID, ISNI).
+
+    The texts of an <aff-alternatives> are joined by `` / ``.
+    """
+    if common.get_tag(aff) == 'aff-alternatives':
+        return ' / '.join(text for alt in aff.findall('aff') if (text := _affiliation_text(alt)))
+    text_parts = [common.flat(aff.text)]
+    for child in aff:
+        ctag = common.get_tag(child)
+        if ctag == 'institution-wrap':
+            text_parts.append(common.flat(child.text))
+            for sub in child:
+                if common.get_tag(sub) == 'institution':
+                    text_parts.append(inline_to_md(sub).strip())
+                text_parts.append(common.flat(sub.tail))
+        elif ctag not in {'label', 'sup', 'institution-id'}:
+            text_parts.append(inline_to_md(child).strip())
+        text_parts.append(common.flat(child.tail))
+    return ' '.join(t for t in text_parts if t)
 
 
 def render_front(front: ET.Element) -> str:  # noqa: C901, PLR0912, PLR0915
@@ -260,34 +360,47 @@ def render_front(front: ET.Element) -> str:  # noqa: C901, PLR0912, PLR0915
     for cg in ameta.findall('contrib-group'):
         contribs.extend(cg.findall("contrib[@contrib-type='author']"))
     contribs.extend(ameta.findall("contrib[@contrib-type='author']"))
-    # JATS Archiving permits <aff> as a direct child of <article-meta>,
-    # inside <contrib-group>, or inside an individual <contrib>. Collect
-    # from anywhere beneath article-meta so all three encodings work.
-    # aff_map is in document order (dict preserves insertion order).
-    aff_map: dict[str, ET.Element] = {
-        aff.get('id') or '': aff for aff in ameta.iter() if common.get_tag(aff) == 'aff' and aff.get('id')
-    }
+    editors: list[ET.Element] = []
+    for cg in ameta.findall('contrib-group'):
+        editors.extend(cg.findall("contrib[@contrib-type='editor']"))
 
-    # Build referenced-aff order + ordinal map. Some publishers (BMC
-    # Genome Biology, e.g. PMC4302049) ship <aff>s with no <label> or
-    # <sup>, and <xref ref-type="aff"> with empty text, expecting the
-    # consumer to generate ordinal markers (1, 2, 3, ...) from doc
-    # order. Build the ordinals once so xref-side and aff-side
-    # rendering agree.
-    referenced_set: set[str] = set()
-    for c in contribs:
-        for x in c.findall("xref[@ref-type='aff']"):
-            rid = x.get('rid', '')
-            if rid and rid in aff_map:
-                referenced_set.add(rid)
-    aff_ordinal: dict[str, str] = {}
+    affs = _affiliations(ameta)
+    aff_map = {aff_id: aff for aff, _ in affs if (aff_id := aff.get('id'))}
+    # An author's affiliations: those its <xref>s cite, and those inside its <contrib>.
+    owned_by = {aff: owner for aff, owner in affs if owner is not None}
+    author_set = set(contribs)
+    of_authors = {aff for aff, owner in owned_by.items() if owner in author_set}
+    of_authors.update(aff_map[rid] for c in contribs for rid in _cited_aff_ids(c) if rid in aff_map)
+    editor_set = set(editors)
+    of_editors_only = {aff for aff, owner in owned_by.items() if owner in editor_set}
+    of_editors_only.update(aff_map[rid] for c in editors for rid in _cited_aff_ids(c) if rid in aff_map)
+    of_editors_only -= of_authors
+
+    # Some publishers (BMC Genome Biology, e.g. PMC4302049) ship <aff>s with
+    # no <label> or <sup>, and <xref ref-type="aff"> with empty text,
+    # expecting the consumer to number the authors' affiliations in document
+    # order. An unlabelled affiliation inside a <contrib> whose text repeats
+    # an earlier one's (the same institution given in two <contrib>s) takes
+    # that one's number.
+    aff_text = {aff: _affiliation_text(aff) for aff, _ in affs}
+    aff_marker: dict[ET.Element, str] = {}
+    numbered: dict[str, str] = {}
     n = 0
-    for aff_id in aff_map:
-        if aff_id in referenced_set:
-            n += 1
-            aff_ordinal[aff_id] = str(n)
+    for aff, owner in affs:
+        if aff not in of_authors:
+            aff_marker[aff] = _affiliation_label(aff)
+            continue
+        label = _affiliation_label(aff)
+        if not label and owner is not None and aff_text[aff] in numbered:
+            aff_marker[aff] = numbered[aff_text[aff]]
+            continue
+        n += 1
+        aff_marker[aff] = label or str(n)
+        if not label:
+            numbered[aff_text[aff]] = str(n)
 
     author_lines = []
+    comment_parts = []
     for c in contribs:
         name = c.find('name')
         collab = c.find('collab')
@@ -312,32 +425,23 @@ def render_front(front: ET.Element) -> str:  # noqa: C901, PLR0912, PLR0915
         # Treat <xref ref-type="author-notes"> the same as
         # ref-type="aff": both attach a superscript marker to the
         # author name. Used by some publishers for current-address /
-        # present-address footnotes.
-        for x in c.findall('xref'):
+        # present-address footnotes. An <aff> inside the <contrib> is
+        # marked where it sits.
+        for x in c:
+            if x in owned_by:
+                if (marker := aff_marker[x]) and marker not in aff_refs:
+                    aff_refs.append(marker)
+                continue
             rt = x.get('ref-type', '')
-            if rt not in ('aff', 'author-notes'):
+            if common.get_tag(x) != 'xref' or rt not in ('aff', 'author-notes'):
                 continue
             # The marker can be in xref.text directly OR wrapped in a
             # <sup> child (some Oxford journals use <xref><sup>2</sup></xref>).
             marker = common.flat_text(x)
             if not marker and rt == 'aff':
-                rid = x.get('rid', '')
-                aff = aff_map.get(rid)
+                aff = aff_map.get(x.get('rid', ''))
                 if aff is not None:
-                    marker = common.flat(aff.findtext('label'))
-                    if not marker:
-                        # JATS Archiving permits <sup> as an aff-level
-                        # marker alongside <label>. Frontiers uses <sup>;
-                        # PLOS uses <label>. Both are spec-valid.
-                        sup = aff.find('sup')
-                        if sup is not None:
-                            marker = common.flat(sup.text)
-                    if not marker:
-                        # Final fallback: doc-order ordinal. Used when
-                        # neither <label> nor <sup> is present and the
-                        # publisher expects the consumer to generate
-                        # markers (BMC Genome Biology pattern).
-                        marker = aff_ordinal.get(rid, '')
+                    marker = aff_marker[aff]
             if marker:
                 aff_refs.append(marker)
         # JATS Archiving's <contrib> content model allows <email> both
@@ -359,59 +463,34 @@ def render_front(front: ET.Element) -> str:  # noqa: C901, PLR0912, PLR0915
         sup_str = f'<sup>{",".join(aff_refs)}</sup>' if aff_refs else ''
         email_str = f' <{email}>' if email else ''
         author_lines.append(f'{full}{corresp}{sup_str}{email_str}')
+        # A disclosure or a note on this author alone.
+        for comment in c.findall('author-comment'):
+            blocks = _render_content(comment, 2, skip=frozenset({'title'}))
+            head = ' '.join(t for t in (full, inline_to_md(comment.find('title')).strip()) if t)
+            if blocks and blocks[0][0] == 'p':
+                blocks = [('p', f'**{head}** {blocks[0][1]}'), *blocks[1:]]
+            elif blocks:
+                blocks = [('p', f'**{head}**'), *blocks]
+            comment_parts.extend(md for _, md in blocks)
 
     parts.append(', '.join(author_lines))
     if any(c.get('corresp') == 'yes' or c.find("xref[@ref-type='corresp']") is not None for c in contribs):
         parts.append('\\* Corresponding author')
 
     # --- Affiliations ---
-    # Render only aff entries referenced by an author xref. Article-level
-    # <aff>s often include the editor's affiliation alongside the
-    # authors' — without this filter the editor's aff would show up in
-    # the author affiliation block. The ordinal map computed above
-    # provides labels for affs that have no <label> or <sup>.
-    aff_parts = []
-    for aff_id, aff in aff_map.items():
-        if referenced_set and aff_id not in referenced_set:
+    # Every affiliation once, in document order; an editor's renders on the editor's line instead.
+    aff_lines: list[str] = []
+    for aff, _ in affs:
+        if aff in of_editors_only:
             continue
-        label = common.flat(aff.findtext('label'))
-        if not label:
-            sup = aff.find('sup')
-            if sup is not None:
-                label = common.flat(sup.text)
-        if not label:
-            label = aff_ordinal.get(aff_id, '')
-        text_parts = [common.flat(aff.text)]
-        for child in aff:
-            ctag = common.get_tag(child)
-            if ctag in {'label', 'sup'}:
-                # Skip label/sup-as-label markers — already extracted above.
-                pass
-            elif ctag == 'institution-wrap':
-                # <institution-wrap> contains <institution> name(s)
-                # alongside zero or more <institution-id> children
-                # carrying ROR / GRID / ISNI / FundRef identifiers.
-                # Render only the <institution> text — the URI-shaped
-                # identifiers don't help a markdown reader.
-                text_parts.append(common.flat(child.text))
-                for sub in child:
-                    if common.get_tag(sub) == 'institution':
-                        text_parts.append(inline_to_md(sub).strip())
-                    text_parts.append(common.flat(sub.tail))
-            elif ctag == 'institution-id':
-                pass
-            else:
-                text_parts.append(inline_to_md(child).strip())
-            text_parts.append(common.flat(child.tail))
-        aff_text = ' '.join(t for t in text_parts if t)
-        aff_parts.append(f'<sup>{label}</sup> {aff_text}' if label else aff_text)
-
-    parts.append('\n'.join(aff_parts))
+        marker = aff_marker[aff]
+        line = f'<sup>{marker}</sup> {aff_text[aff]}' if marker else aff_text[aff]
+        if line not in aff_lines:
+            aff_lines.append(line)
+    parts.append('\n'.join(aff_lines))
+    parts.extend(comment_parts)
 
     # --- Editors ---
-    editors: list[ET.Element] = []
-    for cg in ameta.findall('contrib-group'):
-        editors.extend(cg.findall("contrib[@contrib-type='editor']"))
     if editors:
         editor_lines = []
         for c in editors:
@@ -423,16 +502,11 @@ def render_front(front: ET.Element) -> str:  # noqa: C901, PLR0912, PLR0915
             else:
                 full = common.flat_text(c)
             role = common.flat(c.findtext('role')) or 'Editor'
-            # Editor's affiliation lookup
-            aff_text = ''
-            for x in c.findall("xref[@ref-type='aff']"):
-                rid = x.get('rid', '')
-                aff = aff_map.get(rid)
-                if aff is not None:
-                    aff_text = common.flat_text(aff)
+            editor_affs = [aff_map[rid] for rid in _cited_aff_ids(c) if rid in aff_map]
+            editor_affs.extend(aff for aff, owner in owned_by.items() if owner is c and aff not in editor_affs)
             line = f'**{role}:** {full}'
-            if aff_text:
-                line += f', {aff_text}'
+            if editor_affs:
+                line += ', ' + '; '.join(aff_text[aff] for aff in editor_affs)
             editor_lines.append(line)
         parts.append('\n'.join(editor_lines))
 
@@ -449,6 +523,9 @@ def render_front(front: ET.Element) -> str:  # noqa: C901, PLR0912, PLR0915
                 text = inline_to_md(child).strip()
                 if text:
                     notes_lines.append(text)
+            elif tag == 'p':
+                # A note with no footnote around it: "These authors contributed equally."
+                notes_lines.extend(md for _, md in _render_content(child, 2))
             elif tag == 'fn':
                 fn_type = child.get('fn-type', '')
                 fn_text = ' '.join(inline_to_md(p).strip() for p in child.findall('p')).strip()
@@ -569,7 +646,8 @@ def render_front(front: ET.Element) -> str:  # noqa: C901, PLR0912, PLR0915
     # Articles often have multiple <abstract> elements: the default plus
     # publisher-specific variants like abstract-type="synopsis" (PLOS
     # Genetics) or "summary" (PMC author-summary). Render each.
-    for abstract in ameta.findall('abstract'):
+    # A <trans-abstract> is the abstract in another language; for a paper not written in English it is the English one.
+    for abstract in [*ameta.findall('abstract'), *ameta.findall('trans-abstract')]:
         parts.append(render_abstract(abstract))
 
     # --- Keywords ---
@@ -592,6 +670,10 @@ def render_front(front: ET.Element) -> str:  # noqa: C901, PLR0912, PLR0915
     if funding:
         parts.append(funding)
 
+    # --- Front-matter notes ---
+    # <notes> beside <article-meta>: author contributions, data availability, a note added in proof.
+    parts.extend(md for notes in front.findall('notes') if (md := render_sec(notes, 2)))
+
     return '\n\n'.join(parts)
 
 
@@ -605,7 +687,8 @@ def render_funding_group(fg: ET.Element) -> str:
     if fg is None:
         return ''
     awards = fg.findall('award-group')
-    if not awards:
+    statements = [text for st in fg.findall('funding-statement') if (text := inline_to_md(st).strip())]
+    if not awards and not statements:
         return ''
 
     lines = [_heading(2, 'Funding')]
@@ -650,6 +733,9 @@ def render_funding_group(fg: ET.Element) -> str:
         if bits:
             lines.append('- ' + ' — '.join(bits))
 
+    if statements:
+        # The funder's sentence as the authors wrote it, which may be all a funding-group holds.
+        lines.extend(['', *statements] if len(lines) > 1 else statements)
     if len(lines) == 1:
         return ''
     return '\n'.join(lines)
@@ -671,7 +757,7 @@ def render_abstract(abstract: ET.Element, level: int = 2) -> str:
             'web-summary': 'Web summary',
             'executive-summary': 'Executive Summary',
             'precis': 'Précis',
-        }.get(atype, 'Abstract')
+        }.get(atype, 'Translated abstract' if common.get_tag(abstract) == 'trans-abstract' else 'Abstract')
     lines = [_heading(level, heading)]
     lines.extend(md for _, md in _render_content(abstract, level, skip=_LABEL_AND_TITLE, overrides=_ABSTRACT_BLOCKS))
     return '\n\n'.join(lines)
@@ -838,12 +924,13 @@ def render_def_list(dl: ET.Element, level: int = 2) -> str:
     return '\n\n'.join([*lead, body]) if body else ''
 
 
-def render_supplementary(sm: ET.Element) -> str:
-    """Render a <supplementary-material> entry: anchor + label + caption + link."""
-    sm_id = sm.get('id', '')
-    label = common.flat(sm.findtext('label'))
+# What a <supplementary-material> or <fig> renders itself: the rest of its children are content.
+_FLOAT_OWN_CHILDREN = frozenset({'label', 'caption', 'media', 'graphic', 'alternatives', 'alt-text', 'long-desc'})
 
-    caption_md = _caption_text(sm.find('caption'))
+
+def render_supplementary(sm: ET.Element, level: int = 2) -> str:
+    """Render a <supplementary-material> entry: anchor + label + caption + link, then any content it holds inline."""
+    sm_id = sm.get('id', '')
 
     # The asset can sit in either <media> (xlink:href to a file) or a
     # nested <graphic>/<inline-graphic>. <media> is the JATS norm for
@@ -852,6 +939,13 @@ def render_supplementary(sm: ET.Element) -> str:
     if media is None:
         media = sm.find('.//graphic')
     href = common.xlink_href(media) if media is not None else ''
+
+    # Some publishers label and caption the <media>, not the <supplementary-material> around it.
+    label = common.flat_text(sm.find('label'))
+    caption_md = _caption_text(sm.find('caption'))
+    if media is not None:
+        label = label or common.flat_text(media.find('label'))
+        caption_md = caption_md or _caption_text(media.find('caption'))
 
     lines = []
     if sm_id:
@@ -862,6 +956,8 @@ def render_supplementary(sm: ET.Element) -> str:
     lines.append(head)
     if caption_md:
         lines.append(caption_md)
+    # Some publishers put a supplementary table in the article itself, as a <table-wrap> in here.
+    lines.extend(md for _, md in _render_content(sm, level, skip=_FLOAT_OWN_CHILDREN))
     return '\n\n'.join(lines)
 
 
@@ -937,7 +1033,7 @@ def render_p(p: ET.Element, level: int = 2) -> list[str]:
 
 def render_fig(fig: ET.Element) -> str:
     fig_id = fig.get('id', '')
-    label = common.flat(fig.findtext('label'))
+    label = common.flat_text(fig.find('label'))
 
     # JATS <fig> permits multiple <graphic> children, one per panel
     # (a, b, c, ...). Emit one image link per panel. Some publishers
@@ -982,7 +1078,29 @@ def render_fig(fig: ET.Element) -> str:
             continue
         lines.append('')
         lines.append(render_fig(nested))
+    # A figure whose panel is a table carries it as a <table-wrap> child.
+    for table_wrap in fig.findall('table-wrap'):
+        lines.append('')
+        lines.append(render_table_wrap(table_wrap))
+    for extra in _float_extras(fig, 2):
+        lines.append('')
+        lines.append(extra)
     return '\n'.join(lines)
+
+
+def _float_extras(float_el: ET.Element, level: int) -> list[str]:
+    """What a <fig> or <table-wrap> says beside its label, caption and body: an attribution, a note, a second caption.
+
+    A <p> holding a nested <fig> is left to the figure's own walk of its supplements.
+    """
+    extras = []
+    for child in float_el:
+        tag = common.get_tag(child)
+        if tag in ('attrib', 'abstract') or (tag == 'p' and child.find('.//fig') is None):
+            text = common.flat(' '.join(md for _, md in _render_content(child, level)))
+            if text:
+                extras.append(text)
+    return extras
 
 
 def _render_graphic(g: ET.Element, _level: int) -> str:
@@ -1015,17 +1133,43 @@ def _render_group(group: ET.Element, level: int) -> str:
     return '\n\n'.join(part for part in (head, *members) if part)
 
 
+def _wrap_tables(tw: ET.Element) -> list[ET.Element]:
+    """The <table>s a <table-wrap> holds, in document order.
+
+    A long table is published as several <table>s in one wrap, one per printed
+    page; each is a part of the table, and all of them render. An
+    <alternatives> offers one table in several forms, so it gives its first
+    <table> only. A wrap with neither as a child gives the first <table>
+    anywhere below it. A table matches by local name: an XHTML-namespaced
+    ``xhtml:table`` or an OASIS CALS ``oasis:table`` is a table too.
+    """
+    tables = []
+    for child in tw:
+        tag = common.get_tag(child)
+        if tag == 'table':
+            tables.append(child)
+        elif tag == 'alternatives':
+            offered = next((alt for alt in child if common.get_tag(alt) == 'table'), None)
+            if offered is not None:
+                tables.append(offered)
+    if tables:
+        return tables
+    nested = next((el for el in tw.iter() if el is not tw and common.get_tag(el) == 'table'), None)
+    return [nested] if nested is not None else []
+
+
 def render_table_wrap(tw: ET.Element, level: int = 2) -> str:
+    """Render a <table-wrap>: its label and caption, each <table> it holds as a grid of its own, then its feet."""
     tw_id = tw.get('id', '')
-    label = common.flat(tw.findtext('label'))
+    label = common.flat_text(tw.find('label'))
 
     caption_md = _caption_text(tw.find('caption'))
     doi_link = _object_id_doi_link(tw)
     if doi_link:
         caption_md = (caption_md + ' ' + doi_link).strip()
 
-    table = tw.find('.//table')
-    table_md = render_table(table, level) if table is not None else ''
+    tables = _wrap_tables(tw)
+    table_md = '\n\n'.join(render_table(table, level) for table in tables)
 
     # JATS <table-wrap> content model lists <table> and <graphic> as
     # alternatives. Older articles (especially PLOS Genetics circa
@@ -1034,7 +1178,7 @@ def render_table_wrap(tw: ET.Element, level: int = 2) -> str:
     # content isn't silently dropped — markdown can't reconstruct the
     # tabular structure from the image without an OCR step.
     image_md = ''
-    if table is None:
+    if not tables:
         graphic = tw.find('graphic')
         if graphic is None:
             graphic = tw.find('.//graphic')
@@ -1044,8 +1188,9 @@ def render_table_wrap(tw: ET.Element, level: int = 2) -> str:
                 alt = f'{label}: {caption_md}'[:120] if caption_md else label
                 image_md = f'![{alt}]({href})'
 
-    foot = tw.find('table-wrap-foot')
-    foot_md = ' '.join(_render_table_foot(foot, level)) if foot is not None else ''
+    # A wrap may hold several <table-wrap-foot>s, as it may several <table>s: one per footnote in some publishers' XML.
+    feet = [child for child in tw if child.tag == 'table-wrap-foot']
+    foot_md = ' '.join(part for foot in feet for part in _render_table_foot(foot, level))
 
     parts = []
     if tw_id:
@@ -1057,6 +1202,7 @@ def render_table_wrap(tw: ET.Element, level: int = 2) -> str:
         parts.append(image_md)
     if foot_md:
         parts.append(foot_md)
+    parts.extend(_float_extras(tw, level))
     return '\n\n'.join(parts)
 
 
@@ -1082,36 +1228,82 @@ def _render_table_fn(fn: ET.Element, level: int) -> str:
     return f'<sup>{label}</sup> {body}' if label and body else body
 
 
+def _span(value: str | None, default: int = 1) -> int:
+    """A cell's ``colspan`` or ``rowspan`` as a count: ``default`` when absent or not a number, never negative."""
+    try:
+        return max(0, int(value)) if value is not None else default
+    except ValueError:
+        return default
+
+
+def _row_groups(table: ET.Element) -> list[tuple[bool, list[ET.Element]]]:
+    """A table's rows in document order, by group: ``(is a <thead>, its rows)``.
+
+    The rows of every <thead>, <tbody> and <tfoot>, and each <tr> the table holds directly as a group of one; for a
+    CALS table, the <row>s of each <tgroup>'s groups. Elements match by local name, whatever their namespace.
+    """
+    groups = []
+    for group in table:
+        tag = common.get_tag(group)
+        if tag in ('tr', 'row'):
+            groups.append((False, [group]))
+        elif tag in ('thead', 'tbody', 'tfoot'):
+            groups.append((tag == 'thead', [row for row in group if common.get_tag(row) in ('tr', 'row')]))
+        elif tag == 'tgroup':
+            groups.extend(_row_groups(group))
+    return groups
+
+
+def _render_table_in_cell(table: ET.Element, level: int) -> str:
+    """A <table> inside a cell, which a GFM cell cannot hold as a grid: a line per row, its cells ``;``-separated."""
+    lines = []
+    for _, rows in _row_groups(table):
+        for tr in rows:
+            cells = [
+                common.md_cell(md for _, md in _render_content(cell, level, overrides=_IN_CELL))
+                for cell in tr
+                if common.get_tag(cell) in ('td', 'th', 'entry')
+            ]
+            lines.append(' ; '.join(cells))
+    return '\n'.join(lines)
+
+
+_IN_CELL: Mapping[str, Callable[[ET.Element, int], str]] = {'table': _render_table_in_cell}
+
+
 def render_table(table: ET.Element, level: int = 2) -> str:
-    """Render an XHTML-model JATS <table> (thead/tbody/tr/td/th), or an <array>, as a GFM table.
+    """Render a JATS <table>, or an <array>, as a GFM table: XHTML-model (thead/tbody/tr/td/th) or OASIS CALS.
 
     A cell's block content — several <p>s, a <list> — is laid out on one
-    line with ``<br>`` separators (:func:`common.md_cell`).
+    line with ``<br>`` separators (:func:`common.md_cell`). A CALS table
+    renders each <tgroup> as a grid of its own (:func:`common.render_cals_grid`).
     """
 
-    def get_cells_raw(tr: ET.Element) -> list[tuple[str, int, int]]:
-        """Return list of (content, colspan, rowspan) for each cell in a row."""
+    def render_cell(cell: ET.Element) -> str:
+        return common.md_cell(md for _, md in _render_content(cell, level, overrides=_IN_CELL))
+
+    tgroups = [child for child in table if common.get_tag(child) == 'tgroup']
+    if tgroups:
+        return '\n\n'.join(grid for tgroup in tgroups if (grid := common.render_cals_grid(tgroup, render_cell)))
+
+    def get_cells_raw(tr: ET.Element, rows_left: int) -> list[tuple[str, int, int]]:
+        """Return list of (content, colspan, rowspan) for each cell in a row; ``rows_left`` counts this row."""
         cells = []
         for cell in tr:
             if common.get_tag(cell) not in ('td', 'th'):
                 continue
-            content = common.md_cell(md for _, md in _render_content(cell, level))
-            colspan = max(1, int(cell.get('colspan', 1)))
-            rowspan = max(1, int(cell.get('rowspan', 1)))
+            content = render_cell(cell)
+            colspan = _span(cell.get('colspan')) or 1
+            # rowspan="0" spans to the end of the row group (HTML, which the JATS table model takes its cells from).
+            rowspan = _span(cell.get('rowspan'), default=1) or rows_left
             cells.append((content, colspan, rowspan))
         return cells
 
-    header_rows_raw = []
-    thead = table.find('thead')
-    if thead is not None:
-        for tr in thead.findall('tr'):
-            header_rows_raw.append(get_cells_raw(tr))
-
-    body_rows_raw = []
-    tbody = table.find('tbody')
-    if tbody is not None:
-        for tr in tbody.findall('tr'):
-            body_rows_raw.append(get_cells_raw(tr))
+    header_rows_raw: list[list[tuple[str, int, int]]] = []
+    body_rows_raw: list[list[tuple[str, int, int]]] = []
+    for is_header, rows in _row_groups(table):
+        into = header_rows_raw if is_header and not body_rows_raw else body_rows_raw
+        into.extend(get_cells_raw(tr, rows_left=len(rows) - i) for i, tr in enumerate(rows))
 
     return common.render_grid(header_rows_raw, body_rows_raw)
 
@@ -1137,6 +1329,23 @@ def render_list(lst: ET.Element, level: int = 2) -> str:
     return f'**{title}**\n\n{body}' if title and body else body
 
 
+def _formula_source(formula: ET.Element) -> ET.Element | None:
+    """The element a formula's LaTeX is written from: its first <tex-math> with a body, else its first MathML <math>."""
+    tm = formula.find('.//tex-math')
+    if tm is not None and _extract_tex(tm):
+        return tm
+    return formula.find(f'.//{{{common.MML_NS}}}math')
+
+
+def _formula_md(source: ET.Element, formula_id: str | None, display: bool) -> str:
+    """The Markdown of a formula written from its <tex-math> or MathML <math> ``source``; an inline one on one line."""
+    if common.get_tag(source) == 'tex-math':
+        tex = _extract_tex(source) if display else common.norm_ws(_extract_tex(source))
+        md = f'$${tex}$$' if display else f'${tex}$'
+        return mathml.write_formula(md, source, formula_id, 'tex-math', tex, ())
+    return mathml.write_mathml(source, formula_id, display)
+
+
 def _formula_body(formula: ET.Element, display: bool) -> str:
     """Render the body of a formula element (display or inline).
 
@@ -1151,14 +1360,9 @@ def _formula_body(formula: ET.Element, display: bool) -> str:
     All three may co-exist inside <alternatives>; descendant search
     picks up whichever is present.
     """
-    tm = formula.find('.//tex-math')
-    if tm is not None:
-        tex = _extract_tex(tm)
-        if tex:
-            return f'$${tex}$$' if display else f'${tex}$'
-    math = formula.find(f'.//{{{common.MML_NS}}}math')
-    if math is not None:
-        return mathml.render_mathml(math, display=display)
+    source = _formula_source(formula)
+    if source is not None:
+        return _formula_md(source, formula.get('id') or source.get('id'), display)
     g = formula.find('.//graphic')
     if g is None:
         g = formula.find('.//inline-graphic')
@@ -1177,16 +1381,15 @@ def _render_inline_formula(elem: ET.Element) -> str:
 def render_formula(formula: ET.Element) -> str:
     fid = formula.get('id', '')
     anchor = f'<a id="{fid}"></a>\n' if fid else ''
-    label = common.flat(formula.findtext('label'))
+    label = common.flat_text(formula.find('label'))
     label_suffix = f'  {label}' if label else ''
     body = _formula_body(formula, display=True)
     if body:
         return f'{anchor}{body}{label_suffix}'
-    # Last resort: any text directly inside the disp-formula. Avoid
-    # itertext() so we don't pick up tex-math preamble or MathML
-    # element names from earlier-attempted siblings.
-    text = common.flat(formula.text)
-    return f'{anchor}$${text}$${label_suffix}' if text else ''
+    # Last resort: a formula written as text with inline markup, no <tex-math>, <math> or <graphic> in it. It is
+    # prose, not TeX, so it is not put between dollar signs.
+    text = common.flat(' '.join(md for _, md in _render_content(formula, 2, skip=frozenset({'label'}))))
+    return f'{anchor}{text}{label_suffix}' if text else ''
 
 
 # ---------------------------------------------------------------------------
@@ -1214,7 +1417,10 @@ def render_back(back: ET.Element, level: int = 2) -> str:
             # without a <title>. Render the heading explicitly so it
             # doesn't disappear into the surrounding paragraph stream.
             sub_secs = child.findall('sec')
-            if sub_secs:
+            only_secs = (
+                all(common.get_tag(c) in ('sec', *_METADATA_TAGS) for c in child) and not (child.text or '').strip()
+            )
+            if sub_secs and only_secs:
                 # If the inner <sec>s carry their own titles, let them
                 # provide the heading. If not, prepend a default first.
                 if not any(s.find('title') is not None for s in sub_secs):
@@ -1222,6 +1428,7 @@ def render_back(back: ET.Element, level: int = 2) -> str:
                 for sec in sub_secs:
                     parts.append(render_sec(sec, level))
             else:
+                # An <ack> with a title or paragraphs of its own renders whole, its <sec>s one level down.
                 if child.find('title') is None:
                     parts.append(_heading(level, 'Acknowledgments'))
                 parts.append(render_sec(child, level))
@@ -1231,7 +1438,8 @@ def render_back(back: ET.Element, level: int = 2) -> str:
             if child.find('title') is not None or child.find('label') is not None:
                 parts.append(render_sec(child, level))
             else:
-                parts.extend(render_sec(app, level) for app in child.findall('app'))
+                # Every child in order, an <app> headed at ``level``: the group may hold paragraphs beside them.
+                parts.extend(md for _, md in _render_content(child, level - 1))
         elif tag in {'app', 'sec', 'bio'}:
             parts.append(render_sec(child, level))
         elif tag == 'ref-list':
@@ -1278,6 +1486,10 @@ _FN_TYPE_LABELS = {
 }
 
 
+# A footnote body's opening bold run, written as Markdown or, where markers would misparse, as HTML.
+_LEAD_BOLD_RE = re.compile(r'\*\*(?P<md>.*?)\*\*|<strong>(?P<html>.*?)</strong>', re.DOTALL)
+
+
 def render_fn_group(fn_group: ET.Element, level: int = 2) -> str:
     """Render <fn-group> with each <fn>'s typed entry as its own heading at ``level``.
 
@@ -1311,10 +1523,10 @@ def render_fn_group(fn_group: ET.Element, level: int = 2) -> str:
         # opening the first <p> with a bold heading
         # ("**Competing interests.** ..."). Detect that and promote
         # the inline heading to an H2 of its own.
-        if body.startswith('**') and '**' in body[2:]:
-            close = body.index('**', 2)
-            inline_heading = body[2:close].rstrip(':.').strip()
-            after = body[close + 2 :].lstrip(' .').strip()
+        lead = _LEAD_BOLD_RE.match(body)
+        if lead is not None:
+            inline_heading = (lead['md'] if lead['md'] is not None else lead['html']).rstrip(':.').strip()
+            after = body[lead.end() :].lstrip(' .').strip()
             if inline_heading and after:
                 blocks.append(f'{_heading(level, inline_heading)}\n\n{after}')
                 continue
@@ -1334,7 +1546,7 @@ def render_fn_group(fn_group: ET.Element, level: int = 2) -> str:
     return '\n\n'.join(blocks)
 
 
-def _render_mixed_citation(ec: ET.Element) -> str:  # noqa: PLR0912
+def _render_mixed_citation(ec: ET.Element) -> str:
     """Render a <mixed-citation> as a single inline string.
 
     JATS <mixed-citation> is a free-form text container with optional
@@ -1345,56 +1557,34 @@ def _render_mixed_citation(ec: ET.Element) -> str:  # noqa: PLR0912
       PMIDs) would otherwise concatenate into a single unbroken digit
       run. They're re-emitted at the end as proper hyperlinks unless
       already present in the inline text.
-    * Flatten <person-group> in place. inline_to_md walks
+    * Flatten <person-group>. inline_to_md walks
       <name>/<surname> + <given-names> as bare text with no spacing
-      ("AdamZ.AdamskaI."), so we replace the element with a
+      ("AdamZ.AdamskaI."), so the element is written as a
       pre-formatted "Surname Initials, ..." string.
+
+    Both are replacements passed to inline_to_md; the tree is not changed,
+    so a formula in the citation is written from the document's own element.
     """
-    pruned = copy.deepcopy(ec)
-
-    # Strip <pub-id> descendants (rendered separately at the end).
-    for parent in list(pruned.iter()):
-        for child in list(parent):
-            if common.get_tag(child) == 'pub-id':
-                if child.tail:
-                    idx = list(parent).index(child)
-                    if idx == 0:
-                        parent.text = (parent.text or '') + child.tail
-                    else:
-                        prev = parent[idx - 1]
-                        prev.tail = (prev.tail or '') + child.tail
-                parent.remove(child)
-
-    # Replace <person-group> with a flattened "Author1, Author2, ..." text.
-    for parent in list(pruned.iter()):
-        for child in list(parent):
-            if common.get_tag(child) != 'person-group':
-                continue
+    replace: dict[ET.Element, str] = {}
+    for el in ec.iter():
+        tag = common.get_tag(el)
+        if tag == 'pub-id':
+            replace[el] = ''
+        elif tag == 'person-group':
             authors = []
-            for sub in child:
-                tag = common.get_tag(sub)
-                if tag == 'name':
+            for sub in el:
+                sub_tag = common.get_tag(sub)
+                if sub_tag == 'name':
                     sn = common.flat(sub.findtext('surname'))
                     gn = common.flat(sub.findtext('given-names'))
                     authors.append(f'{sn} {gn}'.strip())
-                elif tag in {'string-name', 'collab'}:
+                elif sub_tag in {'string-name', 'collab'}:
                     authors.append(common.flat_text(sub))
-                elif tag == 'etal':
+                elif sub_tag == 'etal':
                     authors.append('et al.')
-            joined = ', '.join(a for a in authors if a)
-            # Replace the child with a TEXT-only representation by rewriting
-            # parent.text/preceding-sibling.tail and removing the element.
-            idx = list(parent).index(child)
-            tail = child.tail or ''
-            replacement = (joined + tail) if joined else tail
-            if idx == 0:
-                parent.text = (parent.text or '') + replacement
-            else:
-                prev = parent[idx - 1]
-                prev.tail = (prev.tail or '') + replacement
-            parent.remove(child)
+            replace[el] = ', '.join(a for a in authors if a)
 
-    body = inline_to_md(pruned).strip()
+    body = inline_to_md(ec, replace).strip()
 
     id_parts = []
     for pid in ec.findall('.//pub-id'):
@@ -1589,7 +1779,8 @@ def _render_refs(ref_list: ET.Element) -> list[str]:  # noqa: C901, PLR0912, PLR
 # Entry points
 # ---------------------------------------------------------------------------
 
-_ADJACENT_SUP_RE = re.compile(r'</sup><sup>')
+# A sign alone in a superscript, straight before one that opens with a digit: one exponent split in two.
+_SPLIT_EXPONENT_RE = re.compile(r'<sup>([-+\u2212\u2013])</sup><sup>(?=\d)')
 _WRAPPER_META_TAGS = frozenset({'processing-meta', 'collection-meta', 'book-meta'})
 
 
@@ -1611,8 +1802,40 @@ def render(root: ET.Element) -> str:
             render_body(body) if body is not None else '',
             render_back(back) if back is not None else '',
             render_floats_group(floats) if floats is not None else '',
+            *_sub_article_sections(root),
         ]
     )
+
+
+def _sub_article_sections(parent: ET.Element) -> list[str]:
+    """Render each <sub-article> and <response> under ``parent`` as a section of the document, nested ones after.
+
+    A sub-article is an article within the article: a decision letter, the authors' reply, or the whole text in
+    another language. One with a <front> renders it as the article's is; one with a <front-stub> is headed by its
+    title, or by its ``article-type`` where it has none.
+    """
+    sections = []
+    for sub in parent:
+        if common.get_tag(sub) not in ('sub-article', 'response'):
+            continue
+        front, stub = sub.find('front'), sub.find('front-stub')
+        if front is not None:
+            head = render_front(front)
+        else:
+            title_group = stub.find('title-group') if stub is not None else None
+            title = _title_group_heading(title_group, 'article-title') if title_group is not None else ''
+            kind = sub.get('article-type') or sub.get('response-type') or common.get_tag(sub)
+            head = _heading(1, title or kind.replace('-', ' ').capitalize())
+        body, back, floats = sub.find('body'), sub.find('back'), sub.find('floats-group')
+        parts = [
+            head,
+            render_body(body) if body is not None else '',
+            render_back(back) if back is not None else '',
+            render_floats_group(floats) if floats is not None else '',
+        ]
+        sections.append('\n\n'.join(part for part in parts if part))
+        sections.extend(_sub_article_sections(sub))
+    return sections
 
 
 def render_book_part_wrapper(root: ET.Element) -> str:
@@ -1679,12 +1902,12 @@ def _render_document(sections: list[str]) -> str:
     SPEC DEVIATION (post-process): some publisher source splits a numeric
     exponent across two adjacent ``<sup>`` tags (``10<sup>-</sup><sup>4</sup>``).
     Any consumer would show that as "-4" anyway, so the pair is collapsed.
-    Strict adjacency only: inline output is whitespace-flattened, so any
-    separator means two distinct superscripts (a unit exponent followed by a
-    citation marker), and fusing those corrupts both.
+    Only that shape, a lone sign and then a digit: any other adjacent pair is
+    two superscripts (a unit exponent and a footnote marker, an allele name
+    and its suffix), and fusing those corrupts both.
     """
     md = '\n\n---\n\n'.join(section for section in sections if section)
-    return _ADJACENT_SUP_RE.sub('', md)
+    return _SPLIT_EXPONENT_RE.sub(r'<sup>\1', md)
 
 
 # ---------------------------------------------------------------------------
@@ -1708,6 +1931,7 @@ _BLOCK_RENDERERS: dict[str, Callable[[ET.Element, int], str]] = {
     'table-wrap': render_table_wrap,
     'table-wrap-group': _render_group,
     'array': render_table,
+    'table': render_table,
     'disp-formula': lambda el, _level: render_formula(el),
     'disp-formula-group': _render_group,
     'boxed-text': render_boxed_text,
@@ -1715,7 +1939,7 @@ _BLOCK_RENDERERS: dict[str, Callable[[ET.Element, int], str]] = {
     'code': lambda el, _level: render_code_block(el),
     'preformat': lambda el, _level: render_code_block(el),
     'statement': render_statement,
-    'supplementary-material': lambda el, _level: render_supplementary(el),
+    'supplementary-material': render_supplementary,
     'graphic': _render_graphic,
     'media': _render_graphic,
     'ref-list': lambda el, level: render_ref_list(el, level + 1),

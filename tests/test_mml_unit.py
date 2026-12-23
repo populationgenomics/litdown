@@ -25,7 +25,7 @@ from pathlib import Path
 
 from defusedxml.ElementTree import fromstring as defused_fromstring
 
-from litdown.mathml import mml_to_tex, render_mathml
+from litdown.mathml import TokenChar, kept_as_printed, mml_to_tex, render_mathml, unaccounted_tokens
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -115,13 +115,13 @@ class HandWrittenTokens(unittest.TestCase):
         self.assertEqual(tex('<mo>∑</mo>'), r'\sum')
 
     def test_mo_literal_brace_open(self):
-        self.assertEqual(tex('<mo>{</mo>'), r'\left\{')
+        self.assertEqual(tex('<mo>{</mo>'), r'\left\{\right.')
 
     def test_mo_literal_brace_open_nonstretchy(self):
         self.assertEqual(tex('<mo stretchy="false">{</mo>'), r'\{')
 
     def test_mo_literal_brace_close(self):
-        self.assertEqual(tex('<mo>}</mo>'), r'\right\}')
+        self.assertEqual(tex('<mo>}</mo>'), r'\left.\right\}')
 
     def test_mo_literal_brace_close_nonstretchy(self):
         self.assertEqual(tex('<mo stretchy="false">}</mo>'), r'\}')
@@ -164,6 +164,18 @@ class HandWrittenTokens(unittest.TestCase):
         result = tex('<mtext>αβ</mtext>')
         self.assertIn(r'\alpha', result)
         self.assertIn(r'\beta', result)
+
+    def test_mtext_ascii_hyphen_between_letters_stays_in_the_text(self):
+        self.assertEqual(tex('<mtext>well-known</mtext>'), r'\text{well-known}')
+
+    def test_mtext_unicode_hyphen_between_letters_stays_in_the_text(self):
+        self.assertEqual(tex('<mtext>non\u2010coding</mtext>'), r'\text{non-coding}')
+
+    def test_mtext_en_dash_between_digits_stays_in_the_text(self):
+        self.assertEqual(tex('<mtext>pages 3\u20135</mtext>'), r'\text{pages 3--5}')
+
+    def test_mo_hyphen_between_operands_is_a_minus(self):
+        self.assertEqual(tex('<mi>x</mi><mo>\u2010</mo><mn>1</mn>'), 'x-1')
 
     # --- mspace ---
 
@@ -480,6 +492,365 @@ class HandWrittenSpecialCases(unittest.TestCase):
         self.assertNotEqual(result, '$$')
 
 
+class HandWrittenPublisherSymbols(unittest.TestCase):
+    """Operators, letters and an accent found in publishers' MathML: each keeps its symbol."""
+
+    def test_operator_or_relation_keeps_its_symbol(self):
+        for symbol, expected in [
+            ('∗', 'a*b'),
+            ('\u204e', 'a*b'),
+            ('⋅', r'a\cdot{}b'),
+            ('⋄', r'a\diamond{}b'),
+            ('△', r'a\triangle{}b'),
+            ('⩽', r'a\leqslant{}b'),
+            ('⩾', r'a\geqslant{}b'),
+            ('≢', r'a\not\equiv{}b'),
+            ('≁', r'a\nsim{}b'),
+            ('≜', r'a\triangleq{}b'),
+            ('∣', r'a\mid{}b'),
+            ('∖', r'a\setminus{}b'),
+            ('↗', r'a\nearrow{}b'),
+            ('↘', r'a\searrow{}b'),
+            ('⇀', r'a\rightharpoonup{}b'),
+            ('↛', r'a\nrightarrow{}b'),
+        ]:
+            with self.subTest(symbol=symbol):
+                self.assertEqual(tex(f'<mi>a</mi><mo>{symbol}</mo><mi>b</mi>'), expected)
+
+    def test_quantifier_and_set_minus_in_an_identifier(self):
+        self.assertEqual(tex('<mi mathvariant="normal">∀</mi><mi>v</mi>'), r'\forall{}v')
+        self.assertEqual(tex('<mi>C</mi><mi mathvariant="normal">∖</mi><mi>D</mi>'), r'C\setminus{}D')
+
+    def test_union_and_intersection_take_their_limits(self):
+        self.assertEqual(tex('<munder><mo>⋃</mo><mi>x</mi></munder>'), r'\bigcup_x')
+        self.assertEqual(tex('<munder><mo>⋂</mo><mi>x</mi></munder>'), r'\bigcap_x')
+
+    def test_letter_keeps_its_symbol(self):
+        for letter, expected in [('ϖ', r'\varpi'), ('ϒ', r'\Upsilon'), ('ħ', r'\hbar'), ('Ī', r'\bar{I}')]:
+            with self.subTest(letter=letter):
+                self.assertEqual(tex(f'<mi>{letter}</mi>'), expected)
+
+    def test_superscript_asterisk_operator(self):
+        self.assertEqual(tex('<msup><mi>Π</mi><mo>∗</mo></msup>'), r'\Pi^{*}')
+
+    def test_left_right_arrow_above(self):
+        self.assertEqual(
+            tex('<mover accent="true"><mi mathvariant="bold">K</mi><mo>\u20e1</mo></mover>'),
+            r'\overleftrightarrow{\mathbf{K}}',
+        )
+
+    def test_dot_operator_over_a_base_is_still_the_dot_accent(self):
+        self.assertEqual(tex('<mover accent="true"><mi>x</mi><mo>⋅</mo></mover>'), r'\dot{x}')
+
+
+class HandWrittenFencesPercentAndBoldSymbols(unittest.TestCase):
+    """A closing fence TeX accepts, an escaped percent sign, and bold Greek letters."""
+
+    def test_mfenced_closing_angle_bracket_is_a_delimiter_after_right(self):
+        self.assertEqual(
+            tex('<mfenced open="|" close="\u232a"><mi>x</mi></mfenced>'),
+            r'\left|x\right\rangle',
+        )
+
+    def test_mfenced_closing_divides_sign_is_a_vertical_bar_after_right(self):
+        self.assertEqual(
+            tex('<mfenced open="(" close="\u2223"><mi>x</mi></mfenced>'),
+            r'\left(x\right|',
+        )
+
+    def test_mfenced_opening_divides_sign_is_a_vertical_bar_after_left(self):
+        self.assertEqual(tex('<mfenced open="∣" close=")"><mi>x</mi></mfenced>'), r'\left|x\right)')
+
+    def test_mfenced_cjk_angle_brackets_are_delimiters_on_either_side(self):
+        self.assertEqual(tex('<mfenced open="〈" close="〉"><mi>x</mi></mfenced>'), r'\left\langle{}x\right\rangle')
+        self.assertEqual(tex('<mfenced open="〉" close="〈"><mi>x</mi></mfenced>'), r'\left\rangle{}x\right\langle')
+
+    def test_mfenced_parallel_sign_is_a_norm_bar(self):
+        self.assertEqual(tex('<mfenced open="∥" close="∥"><mi>x</mi></mfenced>'), r'\left\|x\right\|')
+
+    def test_mfenced_unmapped_fence_is_written_as_printed_beside_a_null_delimiter(self):
+        self.assertEqual(tex('<mfenced open="«" close=")"><mi>x</mi></mfenced>'), r'\text{«}\left.x\right)')
+
+    def test_mfenced_empty_side_is_a_null_delimiter(self):
+        self.assertEqual(tex('<mfenced open="{" close=""><mi>x</mi></mfenced>'), r'\left\{x\right.')
+
+    def test_mfenced_with_no_tex_delimiter_on_either_side_is_unsized(self):
+        self.assertEqual(tex('<mfenced open="«" close="»"><mi>x</mi></mfenced>'), r'\text{«}x\text{»}')
+
+    def test_mfenced_unmapped_separator_is_written_as_printed(self):
+        self.assertEqual(tex('<mfenced separators="；"><mi>a</mi><mi>b</mi></mfenced>'), r'\left(a\text{；} b\right)')
+
+    def test_percent_sign_in_a_bold_identifier_is_escaped_once_inside_the_font(self):
+        self.assertEqual(tex('<mi mathvariant="bold">a%</mi>'), r'\mathbf{a\%}')
+
+    def test_bold_symbol_identifier_is_bold_symbol(self):
+        self.assertEqual(tex('<mi mathvariant="bold">∇</mi>'), r'\boldsymbol{\nabla}')
+        self.assertEqual(tex('<mi mathvariant="bold">∂</mi>'), r'\boldsymbol{\partial}')
+
+    def test_bold_percent_sign_is_bold_symbol_in_a_number_as_in_an_identifier(self):
+        self.assertEqual(tex('<mn mathvariant="bold">%</mn>'), r'\boldsymbol{\%}')
+        self.assertEqual(tex('<mi mathvariant="bold">%</mi>'), r'\boldsymbol{\%}')
+
+    def test_percent_sign_in_an_identifier_is_escaped(self):
+        self.assertEqual(tex('<mn>2.5</mn><mi>%</mi><mi>a</mi>'), r'2.5\%a')
+
+    def test_percent_sign_in_a_number_is_escaped(self):
+        self.assertEqual(tex('<mn>97.5%</mn>'), r'97.5\%')
+
+    def test_bold_greek_letter_is_bold_symbol(self):
+        self.assertEqual(tex('<mi mathvariant="bold">Λ</mi>'), r'\boldsymbol{\Lambda}')
+
+    def test_bold_italic_greek_letter_is_bold_symbol(self):
+        self.assertEqual(tex('<mi mathvariant="bold-italic">σ</mi>'), r'\boldsymbol{\sigma}')
+
+    def test_italic_greek_letter_is_unchanged(self):
+        self.assertEqual(tex('<mi mathvariant="italic">θ</mi>'), r'\theta')
+
+
+class HandWrittenKeptAsPrinted(unittest.TestCase):
+    """A character with no LaTeX mapping is written as printed and reported; the token check."""
+
+    def test_unmapped_operator_is_written_as_printed(self):
+        self.assertEqual(tex('<mi>a</mi><mo>⊸</mo><mi>b</mi>'), r'a\text{⊸}b')
+
+    def test_unmapped_character_in_an_accent_position_is_written_as_printed(self):
+        self.assertEqual(tex('<mover accent="true"><mi>p</mi><mo>®</mo></mover>'), r'\overset{\text{®}}{p}')
+
+    def test_unmapped_character_in_mtext_is_written_as_printed(self):
+        self.assertEqual(tex('<mtext>a ✓ b</mtext>'), r'\text{a ✓ b}')
+
+    def test_kept_as_printed_names_the_character_and_its_token(self):
+        self.assertEqual(
+            kept_as_printed(parse('<mover accent="true"><mi>p</mi><mo>®</mo></mover>')),
+            [TokenChar('®', 'math/mover[1]/mo[2]')],
+        )
+
+    def test_kept_as_printed_is_empty_for_a_mapped_accent(self):
+        self.assertEqual(kept_as_printed(parse('<mover accent="true"><mi>x</mi><mo>¯</mo></mover>')), [])
+
+    def test_check_passes_on_a_mapped_formula(self):
+        math = parse('<msup><mi>x</mi><mi>α</mi></msup><mo>⩽</mo><mi>sin</mi><mn>2</mn>')
+        self.assertEqual(unaccounted_tokens(math, r'x^{\alpha}\leqslant\sin 2'), [])
+
+    def test_check_passes_on_a_character_kept_as_printed(self):
+        math = parse('<mover accent="true"><mi>p</mi><mo>®</mo></mover>')
+        self.assertEqual(unaccounted_tokens(math, r'\overset{\text{®}}{p}'), [])
+
+    def test_check_fails_on_a_dropped_token(self):
+        math = parse('<mover accent="true"><mi>p</mi><mo>®</mo></mover>')
+        self.assertEqual(unaccounted_tokens(math, r'\overset{\text{}}{p}'), [TokenChar('®', 'math/mover[1]/mo[2]')])
+
+    def test_kept_as_printed_names_an_mfenced_fence_and_separator_by_attribute(self):
+        math = parse('<mfenced open="«" separators="；"><mi>a</mi><mi>b</mi></mfenced>')
+        self.assertEqual(
+            kept_as_printed(math),
+            [TokenChar('«', 'math/mfenced[1]@open'), TokenChar('；', 'math/mfenced[1]@separators')],
+        )
+
+    def test_kept_as_printed_names_the_quotes_of_an_ms(self):
+        math = parse('<ms lquote="«" rquote="»">a</ms>')
+        self.assertEqual(
+            kept_as_printed(math), [TokenChar('«', 'math/ms[1]@lquote'), TokenChar('»', 'math/ms[1]@rquote')]
+        )
+
+    def test_check_fails_on_a_dropped_fence(self):
+        math = parse('<mfenced open="〈" close="〉"><mi>x</mi></mfenced>')
+        self.assertEqual(unaccounted_tokens(math, r'x\right\rangle'), [TokenChar('〈', 'math/mfenced[1]@open')])
+
+    def test_check_passes_on_an_extensible_arrow_over_or_under_a_label(self):
+        over = parse('<mover><mo>→</mo><mi>f</mi></mover>')
+        self.assertEqual(mml_to_tex(over).strip(), r'\xrightarrow{f}')
+        self.assertEqual(unaccounted_tokens(over, r'\xrightarrow{f}'), [])
+        under = parse('<munder><mo>→</mo><mi>f</mi></munder>')
+        self.assertEqual(mml_to_tex(under).strip(), r'\xrightarrow[f]{}')
+        self.assertEqual(unaccounted_tokens(under, r'\xrightarrow[f]{}'), [])
+
+    def test_command_before_a_letter_is_separated_from_it(self):
+        fenced = parse('<mfenced open="⌈" close="⌉"><mi>x</mi></mfenced>')
+        self.assertEqual(mml_to_tex(fenced).strip(), r'\left\lceil{}x\right\rceil')
+        self.assertEqual(unaccounted_tokens(fenced, mml_to_tex(fenced)), [])
+        root = parse('<msqrt><mi>α</mi><mi>x</mi></msqrt>')
+        self.assertEqual(mml_to_tex(root).strip(), r'\sqrt{\alpha{}x}')
+        self.assertEqual(unaccounted_tokens(root, mml_to_tex(root)), [])
+
+
+class HandWrittenTextSpecials(unittest.TestCase):
+    r"""Each TeX special in text is escaped inside its \text{}."""
+
+    def test_tex_special_in_mtext_is_escaped_in_the_text(self):
+        for special, escaped in [
+            ('#', r'\#'),
+            ('$', r'\$'),
+            ('%', r'\%'),
+            ('&amp;', r'\&'),
+            ('_', r'\_'),
+            ('{', r'\{'),
+            ('}', r'\}'),
+            ('~', r'\textasciitilde{}'),
+            ('^', r'\^{}'),
+            ('\\', r'\textbackslash{}'),
+        ]:
+            with self.subTest(special=special):
+                self.assertEqual(tex(f'<mtext>a{special}b</mtext>'), r'\text{a' + escaped + 'b}')
+
+
+class HandWrittenUnpairedFences(unittest.TestCase):
+    r"""A sized fence with no partner in its group or cell is paired with a null delimiter."""
+
+    def test_opening_brace_before_a_table_is_closed_by_a_null_delimiter(self):
+        self.assertEqual(
+            tex('<mo>{</mo><mtable><mtr><mtd><mi>a</mi></mtd></mtr><mtr><mtd><mi>b</mi></mtd></mtr></mtable>'),
+            '\\left\\{\\begin{array}{c}\na \\\\\nb\n\\end{array}\\right.',
+        )
+
+    def test_lone_opening_parenthesis_is_closed_at_the_end_of_its_row(self):
+        self.assertEqual(tex('<mo>(</mo><mi>x</mi>'), r'\left(x\right.')
+
+    def test_lone_closing_parenthesis_is_opened_at_the_start_of_its_row(self):
+        self.assertEqual(tex('<mi>x</mi><mo>)</mo><mi>y</mi>'), r'\left.x\right)y')
+
+    def test_fences_paired_across_nested_rows_are_left_as_they_are(self):
+        self.assertEqual(tex('<mrow><mo>(</mo><mi>a</mi></mrow><mo>)</mo>'), r'\left(a\right)')
+
+    def test_fence_in_a_fraction_is_paired_inside_its_braces(self):
+        self.assertEqual(
+            tex('<mfrac><mrow><mo>(</mo><mi>a</mi></mrow><mi>b</mi></mfrac><mo>)</mo>'),
+            r'\left.\frac{\left(a\right.}{b}\right)',
+        )
+
+    def test_fence_opened_in_one_table_cell_and_closed_in_another_is_paired_in_each(self):
+        self.assertEqual(
+            tex('<mtable><mtr><mtd><mo>[</mo><mi>a</mi></mtd><mtd><mi>b</mi><mo>]</mo></mtd></mtr></mtable>'),
+            '\\begin{array}{cc}\n\\left[a \\right.&\\left. b\\right]\n\\end{array}',
+        )
+
+
+class HandWrittenOperatorAndTokenSpecials(unittest.TestCase):
+    """An operator or token that is TeX syntax is written so it means itself."""
+
+    def test_backslash_operator_is_backslash(self):
+        self.assertEqual(tex('<mi>A</mi><mo>\\</mo><mo>\\</mo><mi>B</mi>'), r'A\backslash\backslash{}B')
+
+    def test_tilde_operator_is_sim(self):
+        self.assertEqual(tex('<mi>a</mi><mo>~</mo><mn>2</mn>'), r'a\sim2')
+
+    def test_tex_specials_in_an_identifier_are_escaped(self):
+        self.assertEqual(tex('<mi>#_&amp;</mi>'), r'\#\_\&')
+
+    def test_tex_specials_in_a_number_are_escaped(self):
+        self.assertEqual(tex('<mn>$1{0}</mn>'), r'\$1\{0\}')
+
+    def test_tex_specials_in_a_bold_number_are_escaped_inside_the_font(self):
+        self.assertEqual(tex('<mn mathvariant="bold">#1</mn>'), r'\mathbf{\#1}')
+
+    def test_brace_an_identifier_already_escapes_is_kept(self):
+        self.assertEqual(tex(r'<mi>\{</mi>'), r'\{')
+
+    def test_underscore_an_identifier_already_escapes_is_kept(self):
+        self.assertEqual(tex(r'<mi>\_</mi>'), r'\_')
+
+    def test_special_after_an_escaped_backslash_in_an_identifier_is_escaped(self):
+        self.assertEqual(tex(r'<mi>\\_</mi>'), r'\\\_')
+
+
+class HandWrittenSymbolsOnceKeptAsPrinted(unittest.TestCase):
+    """Symbols found as printed in stored articles' formulas: each now has its LaTeX, and the check accounts for it."""
+
+    def test_operator_or_relation_between_operands(self):
+        for symbol, expected in [
+            ('\u2010', 'a-b'),
+            ('\u2013', r'a\text{--}b'),
+            ('\u2014', r'a\text{---}b'),
+            ('\u220a', r'a\in{}b'),
+            ('\u2215', 'a/b'),
+            ('\u2219', r'a\bullet{}b'),
+            ('\u2022', r'a\bullet{}b'),
+            ('\u2245', r'a\cong{}b'),
+            ('\u2273', r'a\gtrsim{}b'),
+            ('\u2299', r'a\odot{}b'),
+            ('\u22c6', r'a\star{}b'),
+            ('\u21c9', r'a\rightrightarrows{}b'),
+            ('\u21cc', r'a\rightleftharpoons{}b'),
+            ('\u27f6', r'a\longrightarrow{}b'),
+            ('\uff1c', 'a<b'),
+            ('\uff1e', 'a>b'),
+        ]:
+            with self.subTest(symbol=symbol):
+                math = parse(f'<mi>a</mi><mo>{symbol}</mo><mi>b</mi>')
+                self.assertEqual(mml_to_tex(math).strip(), expected)
+                self.assertEqual(unaccounted_tokens(math, expected), [])
+                self.assertEqual(kept_as_printed(math), [])
+
+    def test_quantifier_before_its_variable(self):
+        math = parse('<mo>\u2203</mo><mi>w</mi>')
+        self.assertEqual(mml_to_tex(math).strip(), r'\exists{}w')
+        self.assertEqual(unaccounted_tokens(math, r'\exists{}w'), [])
+
+    def test_increment_as_the_base_of_a_subscript(self):
+        math = parse('<msub><mo>\u2206</mo><mi>i</mi></msub>')
+        self.assertEqual(mml_to_tex(math).strip(), r'\Delta_i')
+        self.assertEqual(unaccounted_tokens(math, r'\Delta_i'), [])
+
+    def test_white_star_as_a_superscript(self):
+        math = parse('<msup><mi>g</mi><mo>\u2606</mo></msup>')
+        self.assertEqual(mml_to_tex(math).strip(), r'g^{\star}')
+        self.assertEqual(unaccounted_tokens(math, r'g^{\star}'), [])
+
+    def test_frown_over_a_base(self):
+        math = parse('<mover accent="true"><mi>R</mi><mo>\u2322</mo></mover>')
+        self.assertEqual(mml_to_tex(math).strip(), r'\overset{\frown}{R}')
+        self.assertEqual(unaccounted_tokens(math, r'\overset{\frown}{R}'), [])
+
+    def test_sharp_as_an_identifier(self):
+        math = parse('<mi mathvariant="normal">\u266f</mi>')
+        self.assertEqual(mml_to_tex(math).strip(), r'\sharp')
+        self.assertEqual(unaccounted_tokens(math, r'\sharp'), [])
+
+    def test_circled_plus_alone_and_with_a_limit(self):
+        alone = parse('<mo>\u2a01</mo>')
+        self.assertEqual(mml_to_tex(alone).strip(), r'\bigoplus')
+        self.assertEqual(unaccounted_tokens(alone, r'\bigoplus'), [])
+        limited = parse('<munder><mo>\u2a01</mo><mi>x</mi></munder>')
+        self.assertEqual(mml_to_tex(limited).strip(), r'\bigoplus_x')
+        self.assertEqual(unaccounted_tokens(limited, r'\bigoplus_x'), [])
+
+    def test_subscript_digit_after_a_letter(self):
+        for digit, expected in [('\u2081', r'\beta{}_{1}'), ('\u2082', r'\beta{}_{2}')]:
+            with self.subTest(digit=digit):
+                math = parse(f'<mi>\u03b2</mi><mo>{digit}</mo>')
+                self.assertEqual(mml_to_tex(math).strip(), expected)
+                self.assertEqual(unaccounted_tokens(math, expected), [])
+
+    def test_cjk_angle_brackets_around_an_operand(self):
+        math = parse('<mo>\u3008</mo><mi>I</mi><mo>\u3009</mo>')
+        self.assertEqual(mml_to_tex(math).strip(), r'\langle{}I\rangle')
+        self.assertEqual(unaccounted_tokens(math, r'\langle{}I\rangle'), [])
+
+    def test_micro_sign_angstrom_letter_and_omicron_as_identifiers(self):
+        for letter, expected in [('µ', r'\mu'), ('Å', r'\text{\AA}'), ('ο', 'o')]:
+            with self.subTest(letter=letter):
+                math = parse(f'<mi>{letter}</mi>')
+                self.assertEqual(mml_to_tex(math).strip(), expected)
+                self.assertEqual(kept_as_printed(math), [])
+
+    def test_micro_sign_angstrom_letter_and_omicron_in_text(self):
+        for letter, expected in [
+            ('µ', r'\text{5 }\mu\text{m}'),
+            ('Å', r'\text{5 }\text{\AA}\text{m}'),
+            ('ο', r'\text{5 }o\text{m}'),
+        ]:
+            with self.subTest(letter=letter):
+                math = parse(f'<mtext>5 {letter}m</mtext>')
+                self.assertEqual(mml_to_tex(math).strip(), expected)
+                self.assertEqual(kept_as_printed(math), [])
+
+    def test_vertical_curly_bracket_under_a_base(self):
+        math = parse('<munder accentunder="true"><mfrac><mi>a</mi><mi>b</mi></mfrac><mo>\ufe38</mo></munder>')
+        self.assertEqual(mml_to_tex(math).strip(), r'\underbrace{\frac{a}{b}}')
+        self.assertEqual(unaccounted_tokens(math, r'\underbrace{\frac{a}{b}}'), [])
+        self.assertEqual(kept_as_printed(math), [])
+
+
 class HandWrittenMathvariant(unittest.TestCase):
     """mathvariant attribute on mi / mn."""
 
@@ -571,6 +942,27 @@ class RegressionW3C(unittest.TestCase):
 for _test_id, _expected in _load_regression_cases():
     _method = _build_regression_test(_test_id, _expected)
     setattr(RegressionW3C, _method.__name__, _method)
+
+
+class FixtureMathInvariants(unittest.TestCase):
+    """Every <math> of the fixtures: its LaTeX accounts for each token, and names each character kept as printed."""
+
+    def test_every_fixture_math_is_accounted_for_and_lists_each_non_ascii_character_it_writes(self):
+        tests_dir = Path(__file__).parent
+        paths = sorted(tests_dir.glob('w3c_mml/**/*.mml')) + sorted(tests_dir.glob('fixtures/**/*.xml'))
+        maths = [
+            (path, elem)
+            for path in paths
+            for elem in defused_fromstring(path.read_bytes()).iter()
+            if elem.tag in ('math', f'{{{MML_NS}}}math')
+        ]
+        self.assertTrue(maths)
+        for i, (path, math) in enumerate(maths):
+            with self.subTest(fixture=path.relative_to(tests_dir).as_posix(), math=i):
+                latex = mml_to_tex(math)
+                self.assertEqual(unaccounted_tokens(math, latex), [])
+                listed = {tc.char for tc in kept_as_printed(math)}
+                self.assertEqual({ch for ch in latex if not ch.isascii()} - listed, set())
 
 
 # ---------------------------------------------------------------------------
