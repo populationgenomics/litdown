@@ -116,7 +116,7 @@ the regression suite re-runs the converter over them on every test run.
 pytest                                # full suite
 ```
 
-Seven test files:
+Eight test files:
 
 - `tests/test_mml_unit.py` — exhaustive per-element MathML cases.
 - `tests/test_jats_articles.py` — structural assertions over real PMC
@@ -143,6 +143,10 @@ Seven test files:
   nested list, a second paragraph or a definition list under a list item;
   lists in table cells, footnotes, boxed text and quotes) survives in both
   dialects and nests as Markdown; one hand-written document per shape.
+- `tests/test_formula_status.py` — `formula_statuses` gives each formula
+  element a conversion renders one status, in document order, wherever the
+  formula sits (a title, a table cell, a caption, a citation), in both
+  dialects; hand-written documents, and the fixture articles where fetched.
 
 ### Fetching test fixtures
 
